@@ -97,8 +97,8 @@ def plan_command(args):  # type: ignore
 
 @command(
     "cache",
-    "Inspects or clears the compilation-artifact cache (opt-in: set FLAMAPY_CACHE=1 to "
-    "cache compiled backends such as BDDs across runs).",
+    "Inspects or clears the compilation-artifact cache (on by default: compiled backends "
+    "such as BDDs persist across runs; set FLAMAPY_NO_CACHE=1 to opt out).",
     ("action", str, "'info' or 'clear'"),
 )
 def cache_command(args):  # type: ignore
@@ -106,7 +106,7 @@ def cache_command(args):  # type: ignore
 
     if args.action == "info":
         stats = artifact_cache.info()
-        print(f"enabled:   {stats['enabled']} (set FLAMAPY_CACHE=1 to enable)")
+        print(f"enabled:   {stats['enabled']} (set FLAMAPY_NO_CACHE=1 to opt out)")
         print(f"directory: {stats['directory']}")
         print(f"artifacts: {stats['artifacts']} ({stats['size_mb']} MB)")
     elif args.action == "clear":
