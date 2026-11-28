@@ -55,8 +55,18 @@ def test_a_model_without_imports_or_repeated_names_does_not_warn(tmp_path):
         _model(tmp_path, 'features\n    Mix\n        optional\n            A\n            B\n')
 
 
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_the_same_model_referenced_twice_under_one_alias_gives_independent_subtrees(tmp_path,
+                                                                                    backend):
+    # flamapy/fm_metamodel#110: each reference is now its own instance (Three.S.Spirits and
+    # Two.S.Spirits), as with two aliases, so the model has no repeated names and no warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        fm = _model(tmp_path, _two_parents('    Spirits as S\n', 'S', 'S'))
+    assert fm.configurations_number(backend=backend) == 16  # (1 + 3) * (1 + 3)
+
+
 @pytest.mark.parametrize('main', [
-    _two_parents('    Spirits as S\n', 'S', 'S'),  # the model of flamapy/fm_metamodel#110
     'features\n    Mix\n        optional\n            Three\n                mandatory\n'
     '                    Sp\n            Two\n                mandatory\n                    Sp\n',
 ])
