@@ -10,6 +10,7 @@ from shutil import copytree
 from typing import Any, List, Tuple, Optional, Union, get_args, get_origin
 from types import FunctionType
 
+from flamapy.core.exceptions import FlamaException
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 # List to store registered commands and their arguments
@@ -57,7 +58,8 @@ def extract_commands(
         if name.startswith("_"):
             continue
         if getattr(method, "_facade_kind", "operation") != "operation":
-            continue  # producers/transformers return models; Python-API only for now
+            # producers/transformers return models: Python API and REST (as UVL), not the CLI
+            continue
         docstring: Optional[str] = method.__doc__
         signature = inspect.signature(method)
         # Exclude 'self' from parameters
@@ -65,6 +67,53 @@ def extract_commands(
         descriptor = getattr(method, "_facade_descriptor", None)
         commands.append((name, docstring or "", method, parameters, descriptor))
     return commands
+
+
+@command(
+    "plan",
+    "Shows which backend the query planner would pick for an operation on a model. "
+    "The planner is opt-in: run operations with --backend auto (or FLAMAPY_BACKEND=auto) "
+    "to actually use it.",
+    ("operation", str, "Facade operation name, e.g. configurations_number"),
+    ("model_path", str, "Path to the feature model file"),
+)
+def plan_command(args):  # type: ignore
+    fm = FLAMAFeatureModel(args.model_path)
+    try:
+        chosen = fm.plan(args.operation)
+    except FlamaException as error:
+        print(f"No compatible backend: {error}")
+        return None
+    data = chosen.to_dict(fm.fm_model.get_extension())
+    print(f"operation:            {args.operation}")
+    print(f"chosen backend:       {data['plugin']} (extension '{data['backend']}')")
+    print(f"transformation chain: {' -> '.join(data['transformation_chain'])}")
+    print(f"estimated cost:       {data['estimated_cost_ms']} ms (heuristic)")
+    print(f"rationale:            {data['rationale']}")
+    if data['alternatives']:
+        print(f"alternatives:         {', '.join(data['alternatives'])}")
+    return None
+
+
+@command(
+    "cache",
+    "Inspects or clears the compilation-artifact cache (opt-in: set FLAMAPY_CACHE=1 to "
+    "cache compiled backends such as BDDs across runs).",
+    ("action", str, "'info' or 'clear'"),
+)
+def cache_command(args):  # type: ignore
+    from flamapy.core import cache as artifact_cache  # noqa: PLC0415
+
+    if args.action == "info":
+        stats = artifact_cache.info()
+        print(f"enabled:   {stats['enabled']} (set FLAMAPY_CACHE=1 to enable)")
+        print(f"directory: {stats['directory']}")
+        print(f"artifacts: {stats['artifacts']} ({stats['size_mb']} MB)")
+    elif args.action == "clear":
+        removed = artifact_cache.clear()
+        print(f"removed {removed} artifact(s)")
+    else:
+        print(f"Unknown cache action '{args.action}'; use 'info' or 'clear'.")
 
 
 @command(
@@ -108,7 +157,9 @@ def generate_plugin(args):  # type: ignore
             lines = file.readlines()
         with open(copy_file, "w", encoding="utf-8") as filewrite:
             for line in lines:
-                out_line = line.replace("__NAME__", name.capitalize()).replace("__EXT__", ext)
+                out_line = (line.replace("__NAME_LOWER__", name)
+                            .replace("__NAME__", name.capitalize())
+                            .replace("__EXT__", ext))
                 filewrite.write(out_line)
 
     os.rename(
@@ -156,6 +207,12 @@ def setup_dynamic_commands(subparsers, dynamic_commands):  # type: ignore
                         default=param.default,
                         help=f"Optional {arg_type.__name__}",
                     )
+        subparser.add_argument(
+            "-v", "--verbose", action="store_true",
+            help="Also print the result's provenance (plugin, backend, exact, wall time)")
+        subparser.add_argument(
+            "--timeout", type=float, default=None, metavar="SECONDS",
+            help="Abort if the operation exceeds this wall-clock time (exit code 124)")
         subparser.set_defaults(func=method, method_name=name, parameters=parameters)
 
 
@@ -168,19 +225,66 @@ def setup_manual_commands(subparsers, manual_commands):  # type: ignore
         subparser.set_defaults(func=func)
 
 
+def _run_with_timeout(cls_instance, method_name, command_args, timeout):  # type: ignore
+    """Run the operation asynchronously and enforce the wall-clock deadline (exit 124)."""
+    from flamapy.core.exceptions import OperationTimeout  # noqa: PLC0415
+
+    try:
+        job = cls_instance.run_async(method_name, **command_args)
+        result = job.result(timeout=timeout)
+    except OperationTimeout as error:
+        print(f"Timeout: {error}", file=sys.stderr)
+        sys.exit(124)
+    except FlamaException as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return None
+    cls_instance.last_result = job.envelope()
+    return result
+
+
+def _print_provenance(envelope) -> None:  # type: ignore
+    print("--- provenance ---", file=sys.stderr)
+    print(f"operation: {envelope.operation}  plugin: {envelope.plugin}  "
+          f"backend: {envelope.backend}", file=sys.stderr)
+    print(f"exact: {envelope.exact}  wall_time: {envelope.wall_time:.6f}s  "
+          f"cache_hit: {envelope.cache_hit}", file=sys.stderr)
+    if envelope.planner is not None:
+        print(f"planner: {envelope.planner}", file=sys.stderr)
+    print(f"model_hash: {envelope.model_hash}", file=sys.stderr)
+
+
+def _execute_dynamic(args: argparse.Namespace) -> None:
+    cls_instance = FLAMAFeatureModel(args.model_path)
+    method_parameters = [param.name for param in args.parameters]
+    command_args = {k: v for k, v in vars(args).items() if k in method_parameters}
+    descriptor = getattr(
+        getattr(type(cls_instance), args.method_name), "_facade_descriptor", None)
+    timeout = getattr(args, "timeout", None)
+    if timeout is not None:
+        result = _run_with_timeout(cls_instance, args.method_name, command_args, timeout)
+    elif (getattr(descriptor, "streaming", False)
+            and args.method_name == "configurations"
+            and command_args.get("backend") == "sat"):
+        # Explicitly-chosen streaming backend: print each configuration as the
+        # solver produces it (the default bdd output is unchanged).
+        for configuration in cls_instance.iter_configurations(backend="sat"):
+            print(configuration)
+        result = None
+    else:
+        method = getattr(cls_instance, args.method_name)
+        result = method(**command_args)
+    if result is not None:
+        print(result)
+    if getattr(args, "verbose", False) and cls_instance.last_result is not None:
+        _print_provenance(cls_instance.last_result)
+
+
 def execute_command(args: argparse.Namespace) -> None:
     try:
         if hasattr(args, "method_name"):
-            cls_instance = FLAMAFeatureModel(args.model_path)
-            method_parameters = [param.name for param in args.parameters]
-            command_args = {k: v for k, v in vars(args).items() if k in method_parameters}
-            method = getattr(cls_instance, args.method_name)
-            result = method(**command_args)
-            if result is not None:
-                print(result)
+            _execute_dynamic(args)
         else:
             func = args.func
-            command_args = {k: v for k, v in vars(args).items() if k != "func"}
             result = func(args)
             if result is not None:
                 print(result)

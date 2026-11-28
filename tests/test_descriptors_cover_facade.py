@@ -38,6 +38,9 @@ EXPECTED = {
     'commonality': ('sat', ('configuration_path',)),
     'backbone': ('sat', ()),
     't_wise_sampling': ('sat', ('t',)),
+    'covering_array': ('sat', ('t', 'seed')),
+    'coverage': ('sat', ('configurations', 't')),
+    'sample_reduction': ('sat', ('configurations', 't')),
     'minimum_configuration': ('sat', ()),
     # bespoke bdd operations
     'homogeneity': ('bdd', ()),
@@ -52,6 +55,10 @@ EXPECTED = {
     'all_feature_bounds': ('z3', ()),
     'feature_bounds': ('z3', ('variable_name',)),
     # diagnosis operations
+    'explain_dead_feature': ('pysat_diagnosis', ('feature_name',)),
+    'explain_false_optional': ('pysat_diagnosis', ('feature_name',)),
+    'explain_void_model': ('pysat_diagnosis', ()),
+    'minimal_corrections': ('pysat_diagnosis', ('max_corrections',)),
     'diagnosis': ('pysat_diagnosis',
                   ('configuration_path', 'test_case_path', 'max_diagnoses')),
     'conflict': ('pysat_diagnosis',
@@ -67,6 +74,7 @@ SELECTABLE = {
     'core_features', 'dead_features', 'false_optional_features', 'satisfiable',
     'configurations_number', 'configurations', 'satisfiable_configuration', 'sampling',
     'attribute_optimization', 't_wise_sampling', 'minimum_configuration',
+    'commonality', 'atomic_sets',
 }
 
 
@@ -106,12 +114,15 @@ def test_selectable_flag_matches():
 
 
 def test_generated_method_signatures_match_descriptors():
-    # The descriptor-generated facade methods must expose exactly (self, *inputs[, backend]).
+    # The descriptor-generated facade methods must expose exactly
+    # (self, *inputs[, backend, *, allow_approximate]).
     for name, (_, input_names) in EXPECTED.items():
         signature = inspect.signature(getattr(FLAMAFeatureModel, name))
         params = [p for p in signature.parameters if p != 'self']
-        expected = list(input_names) + (['backend'] if name in SELECTABLE else [])
+        expected = list(input_names) + (['backend', 'allow_approximate'] if name in SELECTABLE else [])
         assert params == expected, {'op': name, 'actual': params, 'expected': expected}
+        if name in SELECTABLE:
+            assert signature.parameters['allow_approximate'].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_every_descriptor_has_doc_and_returns():
@@ -132,7 +143,8 @@ def test_producer_is_a_static_method():
 
 
 def test_transformer_is_a_python_only_instance_method():
-    # Transformers modify + return a model, so they are instance methods kept off CLI/REST.
+    # Transformers modify + return a model, so they are instance methods kept off the CLI (REST
+    # returns the resulting model as UVL).
     descriptor = DiscoverMetamodels().available_operations()['generate_random_attribute']
     assert descriptor.kind == 'transformer'
     raw = inspect.getattr_static(FLAMAFeatureModel, 'generate_random_attribute')
