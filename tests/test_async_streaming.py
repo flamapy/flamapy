@@ -5,7 +5,7 @@ import warnings
 
 import pytest
 
-from flamapy.core.exceptions import FlamaException, OperationTimeout
+from flamapy.core.exceptions import FlamaException, NoCompatibleBackendError, OperationTimeout
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 VALID_MODEL = './resources/models/simple/valid_model.uvl'
@@ -14,12 +14,12 @@ VALID_MODEL = './resources/models/simple/valid_model.uvl'
 def test_run_async_matches_the_sync_result():
     fm = FLAMAFeatureModel(VALID_MODEL)
     job = fm.run_async('configurations_number')
-    assert job.result(timeout=30) == fm.configurations_number() == 816
+    assert job.result(timeout=30) == fm.configurations_number().value == 816
 
 
 def test_run_async_applies_result_adapters_and_inputs():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    sync = fm.commonality({'Cart': True})
+    sync = fm.commonality({'Cart': True}).value
     job = fm.run_async('commonality', configuration_path={'Cart': True})
     assert job.result(timeout=30) == sync
 
@@ -72,7 +72,7 @@ def test_iter_configurations_streams_and_matches_full_enumeration():
     first = next(iterator)  # arrives without exhausting the enumeration
     assert first is not None
     streamed = [first] + list(iterator)
-    full = FLAMAFeatureModel(VALID_MODEL).configurations()
+    full = FLAMAFeatureModel(VALID_MODEL).configurations().value
     as_sets = {frozenset(n for n, v in c.elements.items() if v) for c in streamed}
     full_sets = {frozenset(n for n, v in c.elements.items() if v) for c in full}
     assert as_sets == full_sets and len(streamed) == len(full) == 816
@@ -122,10 +122,18 @@ def test_run_async_marks_a_result_beyond_the_backend_level_inexact(tmp_path, bac
     fm = _arithmetic_model(tmp_path)
     # The warning comes from the run_async call itself, on the caller's thread and line.
     with pytest.warns(UserWarning, match='the result is not exact') as record:
-        job = fm.run_async('satisfiable', backend=backend)
+        job = fm.run_async('satisfiable', backend=backend, allow_approximate=True)
     assert record[0].filename == __file__
     envelope = job.envelope(timeout=30)
     assert envelope.exact is False and envelope.planner == 'explicit'
+
+
+@pytest.mark.parametrize("backend", ['sat', 'bdd'])
+def test_run_async_refuses_a_backend_below_the_model_level(tmp_path, backend):
+    fm = _arithmetic_model(tmp_path)
+    job = fm.run_async('satisfiable', backend=backend)
+    with pytest.raises(NoCompatibleBackendError):
+        job.result(timeout=30)
 
 
 def test_run_async_envelope_matches_the_sync_provenance(tmp_path):
@@ -135,7 +143,7 @@ def test_run_async_envelope_matches_the_sync_provenance(tmp_path):
             warnings.simplefilter('error', UserWarning)
             job = fm.run_async('satisfiable', backend=backend)
             assert job.result(timeout=30) is False
-        fm.satisfiable(backend=backend)
+        fm.satisfiable(backend=backend).value
         envelope = job.envelope()
         assert envelope.exact is True
         assert envelope.planner == fm.last_result.planner
@@ -144,12 +152,15 @@ def test_run_async_envelope_matches_the_sync_provenance(tmp_path):
 
 def test_concurrent_jobs_do_not_share_their_provenance(tmp_path):
     # Many jobs on ONE facade, alternating a backend that ignores the arithmetic constraint
-    # (inexact) with one that does not: each envelope must carry its own verdict.
+    # (inexact, accepted with allow_approximate) with one that does not: each envelope must
+    # carry its own verdict.
     fm = _arithmetic_model(tmp_path)
     backends = ['sat', 'z3', 'bdd', 'auto'] * 6
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', UserWarning)
-        jobs = [(backend, fm.run_async('satisfiable', backend=backend)) for backend in backends]
+        jobs = [(backend, fm.run_async('satisfiable', backend=backend,
+                                       allow_approximate=backend in ('sat', 'bdd')))
+                for backend in backends]
     for backend, job in jobs:
         envelope = job.envelope(timeout=60)
         inexact = backend in ('sat', 'bdd')

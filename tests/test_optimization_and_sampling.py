@@ -59,20 +59,20 @@ def _sel(configuration):
 
 def test_attribute_optimization_sat_minimize():
     fm = FLAMAFeatureModel(_model(_ATTRIBUTED_UVL))
-    result = fm.attribute_optimization("Cost", backend="sat")
+    result = fm.attribute_optimization("Cost", backend="sat").value
     assert [_sel(c) for c in result] == [{"A", "Root"}]
 
 
 def test_attribute_optimization_sat_maximize():
     fm = FLAMAFeatureModel(_model(_ATTRIBUTED_UVL))
-    result = fm.attribute_optimization({"Cost": "Maximize"}, backend="sat")
+    result = fm.attribute_optimization({"Cost": "Maximize"}, backend="sat").value
     assert [_sel(c) for c in result] == [{"A", "B", "C", "Root"}]
 
 
 def test_attribute_optimization_sat_matches_z3():
     path = _model(_ATTRIBUTED_UVL)
-    sat = FLAMAFeatureModel(path).attribute_optimization({"Cost": "Minimize"}, backend="sat")
-    z3 = FLAMAFeatureModel(path).attribute_optimization({"Cost": "Minimize"}, backend="z3")
+    sat = FLAMAFeatureModel(path).attribute_optimization({"Cost": "Minimize"}, backend="sat").value
+    z3 = FLAMAFeatureModel(path).attribute_optimization({"Cost": "Minimize"}, backend="z3").value
     assert {frozenset(_sel(c)) for c in sat} == {frozenset(_sel(c)) for c in z3}
 
 
@@ -92,11 +92,11 @@ def test_attribute_optimization_z3_multi_objective_pareto():
     # optima among its non-dominated configurations.
     fm = FLAMAFeatureModel(_model(_PARETO_UVL))
     front = fm.attribute_optimization(
-        {"Cost": "Minimize", "Value": "Maximize"}, backend="z3")
+        {"Cost": "Minimize", "Value": "Maximize"}, backend="z3").value
     selections = {frozenset(_sel(c)) for c in front}
     fm2 = FLAMAFeatureModel(_model(_PARETO_UVL))
-    min_cost = fm2.attribute_optimization({"Cost": "Minimize"}, backend="z3")
-    max_value = fm2.attribute_optimization({"Value": "Maximize"}, backend="z3")
+    min_cost = fm2.attribute_optimization({"Cost": "Minimize"}, backend="z3").value
+    max_value = fm2.attribute_optimization({"Value": "Maximize"}, backend="z3").value
     assert {frozenset(_sel(c)) for c in min_cost} <= selections
     assert {frozenset(_sel(c)) for c in max_value} <= selections
 
@@ -107,7 +107,7 @@ def test_minimum_configuration():
     # The attributed model has an "A | B" constraint, so the minimum working
     # configuration is Root plus exactly one of A/B.
     fm = FLAMAFeatureModel(_model(_ATTRIBUTED_UVL))
-    selected = _sel(fm.minimum_configuration(backend="sat"))
+    selected = _sel(fm.minimum_configuration(backend="sat").value)
     assert "Root" in selected
     assert len(selected) == 2 and len(selected & {"A", "B"}) == 1
 
@@ -116,7 +116,7 @@ def test_minimum_configuration():
 
 def test_t_wise_sampling_covers_valid_pairs():
     fm = FLAMAFeatureModel(_model(_PLAIN_UVL))
-    sample = fm.t_wise_sampling(2, backend="sat")
+    sample = fm.t_wise_sampling(2, backend="sat").value
     selected_sets = [_sel(c) for c in sample]
     # every satisfiable pair is covered; A&B is unsatisfiable (A => !B) so may be absent.
     features = ["A", "B", "C", "D"]
@@ -132,8 +132,8 @@ def test_t_wise_sampling_covers_valid_pairs():
 @requires_sharpsat
 def test_sharpsat_backend_count_matches_bdd():
     path = _model(_PLAIN_UVL)
-    exact = FLAMAFeatureModel(path).configurations_number(backend="bdd")
-    approx = FLAMAFeatureModel(path).configurations_number(backend="sharpsat")
+    exact = FLAMAFeatureModel(path).configurations_number(backend="bdd").value
+    approx = FLAMAFeatureModel(path).configurations_number(backend="sharpsat").value
     assert approx == exact
 
 
@@ -141,10 +141,10 @@ def test_sharpsat_backend_count_matches_bdd():
 def test_sharpsat_backend_sampling_returns_valid_configurations():
     path = _model(_PLAIN_UVL)
     fm = FLAMAFeatureModel(path)
-    sample = fm.sampling(6, with_replacement=True, backend="sharpsat")
+    sample = fm.sampling(6, with_replacement=True, backend="sharpsat").value
     assert len(sample) == 6
     # each sampled configuration is a valid full configuration
     for configuration in sample:
         elements = {f.name: (f.name in _sel(configuration))
                     for f in FLAMAFeatureModel(path).fm_model.get_features()}
-        assert FLAMAFeatureModel(path).satisfiable_configuration(elements) is True
+        assert FLAMAFeatureModel(path).satisfiable_configuration(elements).value is True

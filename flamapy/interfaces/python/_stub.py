@@ -38,7 +38,6 @@ class FLAMAFeatureModel:
     fm_model: FeatureModel
     backend: Optional[Backend]
     allow_approximate: Optional[bool]
-    raise_errors: Optional[bool]
     last_result: Optional[OperationResult[Any]]
     def __init__(self, model_path: str, backend: Optional[str] = ...,
                  *, allow_approximate: Optional[bool] = ...,
@@ -73,8 +72,14 @@ def _method_signature(descriptor: OperationDescriptor) -> str:
 
 
 def _return_annotation(descriptor: OperationDescriptor) -> str:
-    # Descriptors spell nullable returns 'Union[None, X]'; the stub uses 'Optional[X]'.
-    return re.sub(r'^Union\[None, (.*)\]$', r'Optional[\1]', descriptor.returns)
+    """Every facade method returns the OperationResult envelope of its value type (since 3.0).
+
+    The descriptors' historical ``Union[None, X]`` form, from the removed None-on-error
+    contract, unwraps to X.
+    """
+    value_type = re.sub(r'^Union\[None, (.*)\]$', r'\1', descriptor.returns)
+    return f'OperationResult[{value_type}]'
+
 
 
 def render_stub(operations: 'dict[str, OperationDescriptor] | None' = None) -> str:

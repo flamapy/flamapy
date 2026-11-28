@@ -27,94 +27,94 @@ TYPED_MODEL = "./resources/models/simple/typed_attributes.uvl"
 
 def test_facade_atomic_sets():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.atomic_sets()) == 17
+    assert len(fm.atomic_sets().value) == 17
 
 
 def test_facade_average_branching_factor():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.average_branching_factor() == 2.45
+    assert fm.average_branching_factor().value == 2.45
 
 
 def test_facade_count_leafs():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.count_leafs() == 17
+    assert fm.count_leafs().value == 17
 
 
 def test_facade_estimated_number_of_configurations():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.estimated_number_of_configurations() == 1904
+    assert fm.estimated_number_of_configurations().value == 1904
 
 
 def test_facade_feature_ancestors():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.feature_ancestors("v74") == ["PHP", "Server", "eCommerce"]
+    assert fm.feature_ancestors("v74").value == ["PHP", "Server", "eCommerce"]
 
 
 def test_facade_leaf_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.leaf_features()) == 17
+    assert len(fm.leaf_features().value) == 17
 
 
 def test_facade_max_depth():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.max_depth() == 4
+    assert fm.max_depth().value == 4
 
 
 def test_facade_core_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.core_features()) == 12
+    assert len(fm.core_features().value) == 12
 
 
 def test_facade_dead_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.dead_features() == []
+    assert fm.dead_features().value == []
 
 
 def test_facade_false_optional_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.false_optional_features() == []
+    assert fm.false_optional_features().value == []
 
 
 def test_facade_filter():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.filter(VALID_CONFIG)) == 68
+    assert len(fm.filter(VALID_CONFIG).value) == 68
 
 
 def test_facade_configurations_number():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.configurations_number() == 816
+    assert fm.configurations_number().value == 816
 
 
 def test_facade_configurations():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.configurations()) == 816
+    assert len(fm.configurations().value) == 816
 
 
 def test_facade_commonality():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert isinstance(fm.commonality(VALID_CONFIG), float)
+    assert isinstance(fm.commonality(VALID_CONFIG).value, float)
 
 
 def test_facade_satisfiable_configuration():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.satisfiable_configuration(VALID_CONFIG, False) is True
+    assert fm.satisfiable_configuration(VALID_CONFIG, False).value is True
 
 
 def test_facade_satisfiable():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.satisfiable() is True
+    assert fm.satisfiable().value is True
 
 
 def test_facade_metrics():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.metrics()
+    result = fm.metrics().value
     assert isinstance(result, list) and len(result) == 61
     assert all("name" in entry and "result" in entry for entry in result)
 
 
 def test_facade_variation_points():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.variation_points()
+    result = fm.variation_points().value
     assert isinstance(result, dict) and len(result) == 7
     # Keys and values are feature-name strings.
     assert all(isinstance(k, str) for k in result)
@@ -123,20 +123,20 @@ def test_facade_variation_points():
 
 def test_facade_backbone():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.backbone()
+    result = fm.backbone().value
     assert isinstance(result, dict)
     assert set(result.keys()) == {"core", "dead"}
 
 
 def test_facade_homogeneity():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.homogeneity()
+    result = fm.homogeneity().value
     assert isinstance(result, float) and 0.0 <= result <= 1.0
 
 
 def test_facade_product_distribution():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.product_distribution()
+    result = fm.product_distribution().value
     assert isinstance(result, list)
     # The distribution sums to the total number of configurations.
     assert sum(result) == 816
@@ -144,50 +144,50 @@ def test_facade_product_distribution():
 
 def test_facade_variability():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.variability()
+    result = fm.variability().value
     assert isinstance(result, tuple) and len(result) == 2
 
 
 def test_facade_variant_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.variant_features()) == 16
+    assert len(fm.variant_features().value) == 16
 
 
 def test_facade_unique_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert fm.unique_features() == []
+    assert fm.unique_features().value == []
 
 
 def test_facade_pure_optional_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert sorted(fm.pure_optional_features()) == ["ADVANCED", "BASIC", "CreditCard", "Mobile"]
+    assert sorted(fm.pure_optional_features().value) == ["ADVANCED", "BASIC", "CreditCard", "Mobile"]
 
 
 def test_facade_feature_inclusion_probability():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.feature_inclusion_probability()
+    result = fm.feature_inclusion_probability().value
     assert isinstance(result, dict)
     assert all(0.0 <= p <= 1.0 for p in result.values())
 
 
 def test_facade_configurations_with_n_features():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert isinstance(fm.configurations_with_n_features(5), list)
+    assert isinstance(fm.configurations_with_n_features(5).value, list)
 
 
 def test_facade_sampling():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert len(fm.sampling(5)) == 5
+    assert len(fm.sampling(5).value) == 5
 
 
 def test_facade_diagnosis():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert isinstance(fm.diagnosis(VALID_CONFIG, VALID_CONFIG), list)
+    assert isinstance(fm.diagnosis(VALID_CONFIG, VALID_CONFIG).value, list)
 
 
 def test_facade_conflict():
     fm = FLAMAFeatureModel(VALID_MODEL)
-    assert isinstance(fm.conflict(VALID_CONFIG, VALID_CONFIG), list)
+    assert isinstance(fm.conflict(VALID_CONFIG, VALID_CONFIG).value, list)
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +310,7 @@ def test_advanced_conflict_with_configuration_and_test_case():
 
 def test_facade_all_feature_bounds():
     fm = FLAMAFeatureModel(TYPED_MODEL)
-    result = fm.all_feature_bounds()
+    result = fm.all_feature_bounds().value
     assert result["Scoops"]["min"] == 1
     assert result["Scoops"]["max"] == 5
     assert result["Scoops"]["bounded"] is True
@@ -318,7 +318,7 @@ def test_facade_all_feature_bounds():
 
 def test_facade_feature_bounds():
     fm = FLAMAFeatureModel(TYPED_MODEL)
-    result = fm.feature_bounds("Scoops")
+    result = fm.feature_bounds("Scoops").value
     assert result["min"] == 1
     assert result["max"] == 5
 

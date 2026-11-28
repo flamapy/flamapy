@@ -7,9 +7,12 @@ with a real signature and ``__doc__`` so the CLI and REST layers can keep intros
 Dropping a new operation into a plugin therefore extends the Python facade, the CLI and the REST API
 for free. Backend resolution is dynamic (by fm-to-backend transformation extension), so there is no
 per-operation or per-backend code here. Static typing is provided by a generated ``.pyi`` stub.
+
+Since 3.0 every operation method returns an :class:`OperationResult` envelope (the payload is in
+``.value``, or ``.unwrap()``) and a failing operation raises its :class:`FlamaException`. Calls
+to a backend-selectable operation that name no backend are routed by the query planner.
 """
 import inspect
-import logging
 import os
 import threading
 from enum import Enum
@@ -20,7 +23,12 @@ import warnings
 
 from flamapy.core import cache as artifact_cache
 from flamapy.core.discover import DiscoverMetamodels
-from flamapy.core.exceptions import FlamaException, OperationTimeout, PluginNotFound
+from flamapy.core.exceptions import (
+    FlamaException,
+    NoCompatibleBackendError,
+    OperationTimeout,
+    PluginNotFound,
+)
 from flamapy.core.execution import Interruptible, Job, default_engine, run_and_wrap
 from flamapy.core.models import VariabilityModel
 from flamapy.core.models.language_level import LanguageLevel
@@ -37,9 +45,6 @@ from flamapy.metamodels.fm_metamodel.operations.fm_language_level import (
     calculate_language_level,
 )
 
-logger = logging.getLogger(__name__)
-
-
 class Backend(str, Enum):
     """Analysis backend identifier.
 
@@ -55,9 +60,9 @@ class Backend(str, Enum):
     SHARPSAT = "sharpsat"
     SDD = "sdd"
     DNNF = "dnnf"
-    # Opt-in: let the query planner pick the backend per operation, from the plugins'
-    # capability manifests (language level, scale, cost). Also enabled process-wide by
-    # setting FLAMAPY_BACKEND=auto. Becomes the default in flamapy 3.0.
+    # The query planner picks the backend per operation, from the plugins' capability
+    # manifests (language level, scale, cost). The default since flamapy 3.0; naming it
+    # (or FLAMAPY_BACKEND=auto) asks for the default explicitly.
     AUTO = "auto"
 
 
@@ -77,23 +82,11 @@ def _backend_lock(extension: str) -> threading.RLock:
     with _BACKEND_LOCKS_GUARD:
         return _BACKEND_LOCKS.setdefault(extension, threading.RLock())
 
-# Operations that ran on a fixed backend in 2.6 and accept ``backend=`` since 2.9. In 2.x only a
-# per-call ``backend=`` changes them: the workspace default and FLAMAPY_BACKEND do not, so code
-# that set a default backend in 2.6 keeps the same results (the default would otherwise move
-# atomic sets from the tree to SAT, or send commonality to a backend without it). 3.0 applies
-# the defaults to them like to every other selectable operation.
-_SELECTABLE_SINCE_2_9 = frozenset({'atomic_sets', 'commonality'})
-
 _TRUE_VALUES = ('1', 'true', 'yes', 'on')
 
 
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, '').strip().lower() in _TRUE_VALUES
-
-
-def _raise_errors(setting: Optional[bool]) -> bool:
-    """The model's ``raise_errors`` when set, else the FLAMAPY_RAISE_ERRORS variable."""
-    return setting if setting is not None else _env_flag('FLAMAPY_RAISE_ERRORS')
 
 
 def _caller_stacklevel() -> int:
@@ -113,15 +106,19 @@ def _caller_stacklevel() -> int:
 class _Route:
     """How one call's backend was chosen. It travels with the call (never stored on the
     facade), so concurrent ``run_async`` jobs on one facade cannot see each other's."""
-    # The backend name as requested or defaulted; None for an fm-level operation.
+    # The backend name as requested or fixed; None for an fm-level operation.
     name: Optional[str] = None
-    # True when the choice is the query planner's (backend='auto').
+    # True when the query planner chooses (no backend named, or backend='auto').
     auto: bool = False
-    # None (historical default), 'explicit', or 'auto: <planner rationale>'.
+    # None (fixed backend), 'explicit', or 'auto: <planner rationale>'.
     planner: Optional[str] = None
-    # Set when the backend ignores part of the model (its manifest does not support the
-    # model's language level): the warning to emit; the result is then not exact.
+    # Set when a fixed-backend operation's backend ignores part of the model (its manifest
+    # does not support the model's language level): the warning to emit; the result is
+    # then not exact.
     level_gap: Optional[str] = None
+    # Set when an explicitly requested backend does not support the model's language level:
+    # the reason the call raises NoCompatibleBackendError when it is prepared.
+    refusal: Optional[str] = None
 
 
 def _stamp(envelope: OperationResult[Any], route: _Route,
@@ -153,23 +150,25 @@ class FLAMAFeatureModel:
                  raise_errors: Optional[bool] = None) -> None:
         """``model_path`` is the filesystem path to the model (UVL, FaMaXML or FeatureIDE).
 
-        ``backend`` optionally sets a workspace-wide default backend ("sat", "bdd" or "z3",
-        plus "sharpsat"/"sdd"/"dnnf" when the corresponding optional flamapy extra is
-        installed) for every operation that supports more than one. When left as ``None``
-        each operation keeps its historical default, so existing code behaves exactly as
-        before. ``atomic_sets`` and ``commonality``, selectable only since 2.9, follow just a
-        per-call ``backend=`` in 2.x.
+        ``backend`` optionally pins a workspace-wide backend ("sat", "bdd" or "z3", plus
+        "sharpsat"/"sdd"/"dnnf" when the corresponding optional flamapy extra is installed)
+        for every operation that supports more than one. When left as ``None`` (and
+        ``FLAMAPY_BACKEND`` is unset) the query planner chooses the backend per operation;
+        its bonus for each operation's historical default backend keeps plain Boolean models
+        on the 2.x backends. A per-call ``backend=`` overrides both.
 
-        ``allow_approximate`` lets the ``'auto'`` backend choose approximate implementations
-        (e.g. sharpsat's ApproxMC counting, or the structural core features that ignore
-        cross-tree constraints); by default the planner only picks exact ones. It has no
-        effect on other backends. ``None`` falls back to ``FLAMAPY_ALLOW_APPROXIMATE=1``; a
-        per-call ``allow_approximate=`` overrides both.
+        ``allow_approximate`` lets the planner choose approximate implementations (e.g.
+        sharpsat's ApproxMC counting, or the structural core features that ignore
+        cross-tree constraints); by default it only picks exact ones. It also lets a pinned
+        backend that does not support the model's language level (e.g. ``'sat'`` on a model
+        with arithmetic constraints) analyse the part of the model it supports, with a
+        warning and a result marked inexact; by default that call raises
+        ``NoCompatibleBackendError``. ``None`` falls back to ``FLAMAPY_ALLOW_APPROXIMATE=1``;
+        a per-call ``allow_approximate=`` overrides both.
 
-        ``raise_errors`` opts into the 3.0 error contract today: a failing operation raises
-        its ``FlamaException`` instead of logging it and returning ``None``. ``None`` falls
-        back to ``FLAMAPY_RAISE_ERRORS=1``, which also applies to the producers (e.g.
-        ``generate_random_feature_model``).
+        ``raise_errors`` is accepted for compatibility with 2.9 and has no effect: since 3.0
+        a failing operation always raises its ``FlamaException``. ``raise_errors=False``
+        warns that it is ignored.
 
         Both flags are keyword-only.
         """
@@ -186,13 +185,16 @@ class FLAMAFeatureModel:
                 f"feature ({', '.join(repeated)}). Features are identified by name, so the "
                 "analysis results on this model cannot be guaranteed.",
                 UserWarning, stacklevel=2)
+        if raise_errors is False:
+            warnings.warn(
+                "raise_errors=False is ignored: since flamapy 3.0 a failing operation always "
+                "raises its FlamaException. The parameter will be removed.",
+                DeprecationWarning, stacklevel=2)
         self.backend = Backend(backend) if backend is not None else None
         self.allow_approximate = allow_approximate
-        self.raise_errors = raise_errors
         self._backend_models: Dict[str, VariabilityModel] = {}
-        # Provenance envelope of the last executed operation (value, plugin, backend, exact,
-        # wall time, model hash). Purely informational in 2.9; methods still return bare
-        # values. In 3.0 the envelope becomes the return type.
+        # The envelope the last executed operation returned (value, plugin, backend, exact,
+        # wall time, model hash, planner).
         self.last_result: Optional[OperationResult] = None
         self._model_language_level: Optional[LanguageLevel] = None
 
@@ -222,40 +224,41 @@ class FLAMAFeatureModel:
             return Configuration(configuration)
         return self.discover_metamodel.use_transformation_t2m(configuration, "configuration")
 
-    def _route(self, descriptor: OperationDescriptor, backend_arg: Optional[str]) -> _Route:
+    def _route(self, descriptor: OperationDescriptor, backend_arg: Optional[str],
+               allow_approximate: Optional[bool] = None) -> _Route:
         """Decide which backend a call runs on, without building anything.
 
-        The backend is the per-call one > workspace default > the ``FLAMAPY_BACKEND``
-        environment variable > the operation's default (for backend-selectable ops), or
-        simply the fixed default. The value ``'auto'`` (opt-in) hands the choice to the
-        query planner; ``None`` (an fm-level op, or a selectable op with no backend
-        requested) runs the operation on the feature model directly.
+        A backend-selectable operation runs on the backend pinned by the per-call
+        ``backend=`` > the workspace backend > the ``FLAMAPY_BACKEND`` environment
+        variable; with none of them (or ``'auto'``) the query planner chooses. An explicit
+        backend that does not support the model's language level is refused, unless
+        approximate results are allowed: it then analyses the part of the model it supports,
+        with a warning, and the result is marked inexact. Any other operation runs on its
+        fixed backend, or on the feature model when it has none.
         """
-        defaults_apply = (descriptor.selectable_backend
-                          and descriptor.name not in _SELECTABLE_SINCE_2_9)
-        workspace_default = (self.backend or os.environ.get('FLAMAPY_BACKEND')
-                             if defaults_apply else None)
-        if descriptor.selectable_backend:
-            resolved = backend_arg or workspace_default or descriptor.default_backend
-        else:
-            resolved = descriptor.default_backend
-        if resolved is None:
-            return _Route()
-        name = resolved.value if isinstance(resolved, Backend) else str(resolved)
-        if name == Backend.AUTO.value and descriptor.selectable_backend:
-            return _Route(name=name, auto=True)
-        return _Route(
-            name=name,
-            planner='explicit' if backend_arg or workspace_default else None,
-            level_gap=self._level_gap(name, descriptor.selectable_backend))
+        if not descriptor.selectable_backend:
+            fixed = descriptor.default_backend
+            if fixed is None:
+                return _Route()
+            return _Route(name=fixed, level_gap=self._level_gap(fixed, selectable=False))
+        explicit = backend_arg or self.backend or os.environ.get('FLAMAPY_BACKEND')
+        name = explicit.value if isinstance(explicit, Backend) else explicit
+        if not name or name == Backend.AUTO.value:
+            return _Route(name=Backend.AUTO.value, auto=True)
+        gap = self._level_gap(name, selectable=True)
+        if gap is not None and self._approximate_allowed(allow_approximate):
+            return _Route(name=name, planner='explicit',
+                          level_gap=self._level_gap(name, selectable=False))
+        return _Route(name=name, planner='explicit', refusal=gap)
 
     def _level_gap(self, name: str, selectable: bool) -> Optional[str]:
-        """The warning for a backend whose manifest does not support the model's language
-        level (e.g. sat/bdd ignore arithmetic constraints), or None when it does.
+        """Why ``name`` cannot reason over the whole model (its manifest does not support
+        the model's language level, e.g. sat/bdd ignore arithmetic constraints), or None.
 
-        In 2.9 this only warns, and the result is marked inexact; flamapy 3.0 raises
-        NoCompatibleBackendError instead, like backend='auto' does when no installed plugin
-        supports the model.
+        For an explicitly requested backend the call raises NoCompatibleBackendError with
+        this reason, as the planner does when no installed plugin supports the model (unless
+        approximate results are allowed). For a fixed-backend operation it is a warning, and
+        the result is marked inexact.
         """
         extension = _BACKEND_ALIAS.get(name, name)
         try:
@@ -265,12 +268,17 @@ class FLAMAFeatureModel:
         model_level = self._language_level()
         if manifest.supports(model_level):
             return None
-        advice = ''
-        if selectable and self._z3_supports(model_level) and name != Backend.Z3.value:
-            advice = " Use backend='auto' or backend='z3'."
+        if not selectable:
+            return (f"The '{name}' backend supports ({manifest.supported_level}), but this "
+                    f"model is ({model_level}): constraints beyond the backend's level are "
+                    "ignored, so the result is not exact.")
+        advice = " Leave the backend unset to let the query planner choose one that does"
+        if self._z3_supports(model_level) and name != Backend.Z3.value:
+            advice = " Use backend='z3', or leave the backend unset to let the planner choose"
         return (f"The '{name}' backend supports ({manifest.supported_level}), but this model "
-                f"is ({model_level}): constraints beyond the backend's level are ignored, so "
-                f"the result is not exact.{advice}")
+                f"is ({model_level}): it would ignore the constraints beyond its level.{advice}"
+                ", or pass allow_approximate=True to analyse the part of the model it "
+                "supports.")
 
     def _z3_supports(self, model_level: LanguageLevel) -> bool:
         try:
@@ -291,6 +299,8 @@ class FLAMAFeatureModel:
         """
         if route.name is None:
             return self.fm_model, route
+        if route.refusal is not None:
+            raise NoCompatibleBackendError(route.refusal)
         if route.auto:
             return self._model_via_planner(
                 descriptor, route, self._approximate_allowed(allow_approximate))
@@ -343,7 +353,7 @@ class FLAMAFeatureModel:
         )
 
     def plan(self, operation: str, *, allow_approximate: Optional[bool] = None) -> Plan:
-        """Which backend ``backend='auto'`` would run ``operation`` on this model, and why.
+        """Which backend the query planner would run ``operation`` on this model, and why.
 
         Returns the planner's :class:`~flamapy.core.planner.Plan` (plugin, target extension,
         transformation chain, rationale, estimated cost in ms, alternatives) without running
@@ -378,7 +388,7 @@ class FLAMAFeatureModel:
         thread; otherwise it is decided, and its warning emitted, here.
         """
         if route is None:
-            route = self._route(descriptor, backend_arg)
+            route = self._route(descriptor, backend_arg, allow_approximate)
             _warn_level_gap(route)
         model, route = self._model_for(descriptor, route, allow_approximate)
         operation = self.discover_metamodel.get_operation(model, descriptor.operation)
@@ -398,40 +408,30 @@ class FLAMAFeatureModel:
     def _run_operation(
         self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]
     ) -> Any:
-        """Resolve model + operation, wire inputs, execute, and marshal the result.
+        """Resolve model + operation, wire inputs, execute, and return the result envelope.
 
-        Preserves the facade's historical contract: any :class:`FlamaException` is logged and the
-        call returns ``None``, unless ``raise_errors`` (or ``FLAMAPY_RAISE_ERRORS=1``) asks for
-        the 3.0 contract, which raises it.
+        Since 3.0 the :class:`OperationResult` envelope is the return value (``.value`` holds
+        the payload), and a :class:`FlamaException` raised while preparing or running the
+        operation propagates to the caller.
         """
         self.last_result = None
-        try:
-            backend_arg = call_kwargs.pop('backend', None)
-            allow_approximate = call_kwargs.pop('allow_approximate', None)
-            operation, model, route = self._prepare_operation(
-                descriptor, backend_arg, call_kwargs, allow_approximate)
-            # The hash is always the source feature model's (memoized there), whichever
-            # backend model the operation actually runs on.
-            with _backend_lock(model.get_extension()):
-                envelope = run_and_wrap(
-                    operation, model,
-                    operation_name=descriptor.name, plugin=self._plugin_name_for(model),
-                    model_hash=self.fm_model.canonical_hash())
-            if descriptor.result_adapter is not None:
-                envelope = dataclasses.replace(
-                    envelope, value=descriptor.result_adapter(envelope.value))
-            envelope = _stamp(envelope, route, model)
-            self.last_result = envelope
-            return envelope.value
-        except FlamaException as exception:
-            if _raise_errors(self.raise_errors):
-                raise
-            logger.error("Error: %s", exception)
-            warnings.warn(
-                "Returning None on operation errors is deprecated: flamapy 3.0 will raise "
-                "the FlamaException instead. Catch FlamaException rather than checking for "
-                "None.", DeprecationWarning, stacklevel=3)
-            return None
+        backend_arg = call_kwargs.pop('backend', None)
+        allow_approximate = call_kwargs.pop('allow_approximate', None)
+        operation, model, route = self._prepare_operation(
+            descriptor, backend_arg, call_kwargs, allow_approximate)
+        # The hash is always the source feature model's (memoized there), whichever
+        # backend model the operation actually runs on.
+        with _backend_lock(model.get_extension()):
+            envelope = run_and_wrap(
+                operation, model,
+                operation_name=descriptor.name, plugin=self._plugin_name_for(model),
+                model_hash=self.fm_model.canonical_hash())
+        if descriptor.result_adapter is not None:
+            envelope = dataclasses.replace(
+                envelope, value=descriptor.result_adapter(envelope.value))
+        envelope = _stamp(envelope, route, model)
+        self.last_result = envelope
+        return envelope
 
     def _plugin_name_for(self, model: VariabilityModel) -> Optional[str]:
         try:
@@ -445,15 +445,16 @@ class FLAMAFeatureModel:
         ``operation`` is the facade name (e.g. ``'configurations_number'``); ``kwargs``
         are the same arguments the synchronous method takes (including ``backend=``).
         ``job.result(timeout=...)`` waits for the value, raising ``OperationTimeout`` on
-        expiry (after requesting cooperative cancellation) — unlike the 2.x synchronous
-        methods, errors are **raised**, not swallowed into ``None``.
+        expiry (after requesting cooperative cancellation); errors are raised, as by the
+        synchronous methods.
 
         Everything after choosing the backend runs inside the job — including the
         fm->backend transformation (e.g. BDD compilation, often the expensive step on large
         models) — so the timeout covers it and preparation errors (unknown backend,
-        invalid inputs) are raised by ``job.result()``. The envelope (``job.envelope()``)
-        carries the same provenance as the synchronous ``last_result``; the warning about a
-        backend that ignores part of the model is emitted here, by the call itself.
+        invalid inputs, a backend that does not support the model) are raised by
+        ``job.result()``. The envelope (``job.envelope()``) is the one the synchronous method
+        returns; the warning about a fixed backend that ignores part of the model is emitted
+        here, by the call itself.
         """
         method = getattr(type(self), operation, None)
         descriptor = getattr(method, '_facade_descriptor', None)
@@ -464,7 +465,7 @@ class FLAMAFeatureModel:
         allow_approximate = call_kwargs.pop('allow_approximate', None)
         # Decided (and warned about) on the caller's thread: the route belongs to this job
         # alone, and a warning raised from the worker would point into the thread pool.
-        route = self._route(descriptor, backend_arg)
+        route = self._route(descriptor, backend_arg, allow_approximate)
         _warn_level_gap(route)
 
         def task(interrupt_event: threading.Event) -> OperationResult[Any]:
@@ -492,10 +493,9 @@ class FLAMAFeatureModel:
     def iter_configurations(self, backend: Optional[str] = None) -> Iterator[Configuration]:
         """Iterate the valid configurations, yielding each as the solver produces it.
 
-        Unlike :meth:`configurations` (whose historical default is bdd), the backend
-        defaults to ``sat`` — the streaming-capable implementation. Non-streaming
-        backends fall back to full enumeration first. Same errors contract as
-        :meth:`run_async` (raises, never ``None``).
+        Unlike :meth:`configurations` (routed by the planner, which keeps it on bdd), the
+        backend defaults to ``sat`` — the streaming-capable implementation. Non-streaming
+        backends fall back to full enumeration first. Errors are raised.
         """
         descriptor = type(self).configurations._facade_descriptor  # type: ignore[attr-defined]
         operation, model, _ = self._prepare_operation(descriptor, backend or 'sat', {})
@@ -511,43 +511,36 @@ class FLAMAFeatureModel:
 _DISCOVERY = DiscoverMetamodels()
 
 
-def _run_producer(descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]) -> Any:
+def _run_producer(
+    descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]
+) -> OperationResult[Any]:
     """Run a 'producer' operation — one that *creates* a model instead of analysing one.
 
-    Producers take no input model, so the operation is instantiated directly and executed with no
-    model. Same FlamaException -> None contract as :meth:`FLAMAFeatureModel._run_operation`;
-    ``FLAMAPY_RAISE_ERRORS=1`` makes it raise instead (producers have no instance to carry
-    ``raise_errors``).
+    Producers take no input model, so the operation is instantiated directly and executed with
+    no model. Same contract as :meth:`FLAMAFeatureModel._run_operation`: the envelope is
+    returned and errors raise.
     """
-    try:
-        operation_class = next(
-            (op for op in _DISCOVERY.get_operations() if op.__name__ == descriptor.operation), None)
-        if operation_class is None:
-            raise FlamaException(f"Operation '{descriptor.operation}' was not discovered")
-        operation = operation_class()
-        for input_spec in descriptor.inputs:
-            value = call_kwargs.get(input_spec.name)
-            if value is not None and input_spec.setter is not None:
-                getattr(operation, input_spec.setter)(value)
-        operation.execute(None)
-        result = operation.get_result()
-        if descriptor.result_adapter is not None:
-            result = descriptor.result_adapter(result)
-        return result
-    except FlamaException as exception:
-        if _raise_errors(None):
-            raise
-        logger.error("Error: %s", exception)
-        warnings.warn(
-            "Returning None on operation errors is deprecated: flamapy 3.0 will raise "
-            "the FlamaException instead. Catch FlamaException rather than checking for "
-            "None.", DeprecationWarning, stacklevel=3)
-        return None
+    operation_class = next(
+        (op for op in _DISCOVERY.get_operations() if op.__name__ == descriptor.operation), None)
+    if operation_class is None:
+        raise FlamaException(f"Operation '{descriptor.operation}' was not discovered")
+    operation = operation_class()
+    for input_spec in descriptor.inputs:
+        value = call_kwargs.get(input_spec.name)
+        if value is not None and input_spec.setter is not None:
+            getattr(operation, input_spec.setter)(value)
+    envelope = run_and_wrap(operation, None, operation_name=descriptor.name)
+    if descriptor.result_adapter is not None:
+        envelope = dataclasses.replace(
+            envelope, value=descriptor.result_adapter(envelope.value))
+    return envelope
 
 
 _SELECTABLE_NOTE = (
-    '\n\n``backend`` chooses the plugin that runs the operation (``"auto"`` lets the query '
-    'planner choose); ``allow_approximate`` only has an effect with ``backend="auto"``.')
+    '\n\n``backend`` pins the plugin that runs the operation; left unset (or ``"auto"``) the '
+    'query planner chooses. ``allow_approximate`` accepts approximate results: the planner may '
+    'choose approximate implementations, and a pinned backend that does not support the '
+    "model's language level analyses the part it supports instead of raising.")
 
 
 def _make_operation_method(descriptor: OperationDescriptor) -> Any:

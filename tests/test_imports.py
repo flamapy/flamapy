@@ -28,14 +28,14 @@ def test_imported_features_and_constraints_are_analysed(tmp_path, backend):
     fm = _model(tmp_path, 'imports\n    Spirits as S\nfeatures\n    Mix\n        optional\n'
                           '            S.Spirits\n')
     # Mix alone, or with Spirits: Gin (with or without Ice) or Rum (which requires Ice).
-    assert fm.configurations_number(backend=backend) == 4
+    assert fm.configurations_number(backend=backend).value == 4
     assert fm.last_result.exact is True
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
 def test_the_same_model_under_two_aliases_gives_independent_subtrees(tmp_path, backend):
     fm = _model(tmp_path, _two_parents('    Spirits as S\n    Spirits as T\n', 'S', 'T'))
-    assert fm.configurations_number(backend=backend) == 16  # (1 + 3) * (1 + 3)
+    assert fm.configurations_number(backend=backend).value == 16  # (1 + 3) * (1 + 3)
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
@@ -46,7 +46,7 @@ def test_nested_imports_reached_through_two_models(tmp_path, backend):
         '            B.B\n            C.C\n',
         B='imports\n    Spirits as S\nfeatures\n    B\n        mandatory\n            S.Spirits\n',
         C='imports\n    Spirits as S\nfeatures\n    C\n        mandatory\n            S.Spirits\n')
-    assert fm.configurations_number(backend=backend) == 16
+    assert fm.configurations_number(backend=backend).value == 16
 
 
 def test_a_model_without_imports_or_repeated_names_does_not_warn(tmp_path):
@@ -63,7 +63,7 @@ def test_the_same_model_referenced_twice_under_one_alias_gives_independent_subtr
     with warnings.catch_warnings():
         warnings.simplefilter('error', UserWarning)
         fm = _model(tmp_path, _two_parents('    Spirits as S\n', 'S', 'S'))
-    assert fm.configurations_number(backend=backend) == 16  # (1 + 3) * (1 + 3)
+    assert fm.configurations_number(backend=backend).value == 16  # (1 + 3) * (1 + 3)
 
 
 @pytest.mark.parametrize('main', [
@@ -75,5 +75,5 @@ def test_repeated_feature_names_warn(tmp_path, main):
         fm = _model(tmp_path, main)
     assert record[0].filename == __file__
     # The backend does not approximate anything: the warning is the only signal.
-    fm.satisfiable(backend='sat')
+    fm.satisfiable(backend='sat').value
     assert fm.last_result.exact is True

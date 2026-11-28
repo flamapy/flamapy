@@ -72,8 +72,7 @@ def extract_commands(
 @command(
     "plan",
     "Shows which backend the query planner would pick for an operation on a model. "
-    "The planner is opt-in: run operations with --backend auto (or FLAMAPY_BACKEND=auto) "
-    "to actually use it.",
+    "The planner routes the operations by default; pass --backend <name> to pin a solver.",
     ("operation", str, "Facade operation name, e.g. configurations_number"),
     ("model_path", str, "Path to the feature model file"),
 )
@@ -237,7 +236,7 @@ def _run_with_timeout(cls_instance, method_name, command_args, timeout):  # type
         sys.exit(124)
     except FlamaException as error:
         print(f"Error: {error}", file=sys.stderr)
-        return None
+        sys.exit(1)
     cls_instance.last_result = job.envelope()
     return result
 
@@ -272,7 +271,8 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
         result = None
     else:
         method = getattr(cls_instance, args.method_name)
-        result = method(**command_args)
+        # Facade methods return the OperationResult envelope; the CLI prints the value.
+        result = method(**command_args).value
     if result is not None:
         print(result)
     if getattr(args, "verbose", False) and cls_instance.last_result is not None:
@@ -282,7 +282,12 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
 def execute_command(args: argparse.Namespace) -> None:
     try:
         if hasattr(args, "method_name"):
-            _execute_dynamic(args)
+            try:
+                _execute_dynamic(args)
+            except FlamaException as flama_error:
+                # Operations raise instead of returning None (since 3.0).
+                print(f"Error: {flama_error}", file=sys.stderr)
+                sys.exit(1)
         else:
             func = args.func
             result = func(args)
@@ -338,7 +343,7 @@ def print_command_overview(dynamic_commands) -> None:  # type: ignore
     print()
     _print_section("Framework developers operations", manual_rows, column, width)
     print()
-    print("Operations marked with * accept a --backend option to pick the solver.")
+    print("Operations marked with * are routed by the query planner; --backend pins a solver.")
     print("Run 'flamapy <command> --help' for details, or 'flamapy --help' for the full list.")
 
 

@@ -54,7 +54,7 @@ def test_atomic_sets():
     ]
 
     # Act
-    result = flamafm.atomic_sets()
+    result = flamafm.atomic_sets().value
 
     # Assert if the size are the same (this is to speed up the test)
     assert len(result) == len(expected_result)
@@ -65,7 +65,7 @@ def test_average_branching_factor():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.average_branching_factor()
+    result = flamafm.average_branching_factor().value
 
     # Assert
     assert result == 2.45
@@ -89,7 +89,7 @@ def test_core_features():
         "v74",
     ]
     # Act
-    result = flamafm.core_features()
+    result = flamafm.core_features().value
 
     # Assert
     assert sorted(result) == sorted(expected_result)
@@ -100,7 +100,7 @@ def test_count_leafs():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.count_leafs()
+    result = flamafm.count_leafs().value
 
     # Assert
     assert result == 17
@@ -111,7 +111,7 @@ def test_estimated_number_of_configurations():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.estimated_number_of_configurations()
+    result = flamafm.estimated_number_of_configurations().value
 
     # Assert
     assert result == 1904
@@ -122,7 +122,7 @@ def test_feature_ancestors():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.feature_ancestors("v74")
+    result = flamafm.feature_ancestors("v74").value
 
     # Assert
     assert result == ["PHP", "Server", "eCommerce"]
@@ -133,7 +133,7 @@ def test_leaf_features():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.leaf_features()
+    result = flamafm.leaf_features().value
 
     # Assert
     assert sorted(result) == sorted(
@@ -164,7 +164,7 @@ def test_maxdep():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.max_depth()
+    result = flamafm.max_depth().value
 
     # Assert
     assert result == 4
@@ -175,7 +175,7 @@ def test_dead_features():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.dead_features()
+    result = flamafm.dead_features().value
 
     # Assert
     assert sorted(result) == sorted([])
@@ -186,7 +186,7 @@ def test_false_optional_features():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.false_optional_features()
+    result = flamafm.false_optional_features().value
 
     # Assert
     assert sorted(result) == sorted([])
@@ -197,7 +197,7 @@ def test_filter():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.filter(VALID_CONFIG)
+    result = flamafm.filter(VALID_CONFIG).value
 
     # Assert
     assert len(result) == 68
@@ -208,7 +208,7 @@ def test_products_number():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.configurations_number()
+    result = flamafm.configurations_number().value
 
     # Assert
     assert result == 816
@@ -219,7 +219,7 @@ def test_products():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.configurations()
+    result = flamafm.configurations().value
 
     # Assert
     assert len(result) == 816
@@ -230,7 +230,7 @@ def test_commonality():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.commonality(VALID_CONFIG)
+    result = flamafm.commonality(VALID_CONFIG).value
 
     # Assert: 68 of the 816 configurations include the partial configuration
     assert abs(result - 68 / 816) < 1e-12
@@ -241,7 +241,7 @@ def test_valid_configuration():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.satisfiable_configuration(VALID_CONFIG, False)
+    result = flamafm.satisfiable_configuration(VALID_CONFIG, False).value
 
     # Assert
     assert result == True
@@ -252,8 +252,8 @@ def test_config_operations_accept_mapping():
     # produce the same result as reading the equivalent configuration file.
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
-    assert flamafm.filter(VALID_CONFIG_DICT) == flamafm.filter(VALID_CONFIG)
-    assert flamafm.satisfiable_configuration(VALID_CONFIG_DICT, False) is True
+    assert flamafm.filter(VALID_CONFIG_DICT).value == flamafm.filter(VALID_CONFIG).value
+    assert flamafm.satisfiable_configuration(VALID_CONFIG_DICT, False).value is True
 
 
 def test_valid_product():
@@ -261,7 +261,7 @@ def test_valid_product():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.satisfiable_configuration(VALID_CONFIG, True)
+    result = flamafm.satisfiable_configuration(VALID_CONFIG, True).value
 
     # Assert
     assert result == True
@@ -272,7 +272,7 @@ def test_valid():
     flamafm = FLAMAFeatureModel(VALID_MODEL)
 
     # Act
-    result = flamafm.satisfiable()
+    result = flamafm.satisfiable().value
 
     # Assert
     assert result == True
