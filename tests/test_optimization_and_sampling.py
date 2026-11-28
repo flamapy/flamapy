@@ -8,8 +8,9 @@ import pytest
 
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
-# flamapy-sharpsat is an optional extra; skip the sharpsat-backend tests when it is
-# not installed (e.g. the umbrella CI installs flamapy without the sharpsat extra).
+# flamapy-sharpsat is an optional extra (pip install "flamapy[sharpsat]"), not part of the
+# default install: skip the sharpsat-backend tests when it is not installed. The CI installs
+# it, so they run there.
 try:
     import flamapy.metamodels.sharpsat_metamodel  # noqa: F401
     _SHARPSAT_AVAILABLE = True

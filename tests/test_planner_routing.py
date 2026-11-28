@@ -7,6 +7,20 @@ import pytest
 
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
+
+# flamapy-sharpsat is an optional extra (pip install "flamapy[sharpsat]"), not part of the
+# default install: skip the test that needs it when it is not installed, with the same reason
+# as in test_optimization_and_sampling.py. The CI installs it, so it runs there.
+try:
+    import flamapy.metamodels.sharpsat_metamodel  # noqa: F401
+    _SHARPSAT_AVAILABLE = True
+except ImportError:
+    _SHARPSAT_AVAILABLE = False
+
+requires_sharpsat = pytest.mark.skipif(
+    not _SHARPSAT_AVAILABLE, reason="flamapy-sharpsat is not installed"
+)
+
 VALID_MODEL = './resources/models/simple/valid_model.uvl'
 TYPED_MODEL = './resources/models/simple/typed_attributes.uvl'
 
@@ -105,8 +119,8 @@ def test_structural_core_features_only_with_allow_approximate():
     assert 'approximate' in typed.last_result.planner
 
 
+@requires_sharpsat
 def test_approximate_counting_needs_permission():
-    pytest.importorskip('flamapy.metamodels.sharpsat_metamodel')
     fm = FLAMAFeatureModel(VALID_MODEL, backend='auto')
     fm.configurations_number()
     assert fm.last_result.backend == 'bdd'
