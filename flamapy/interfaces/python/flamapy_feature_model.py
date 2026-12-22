@@ -16,8 +16,9 @@ import contextlib
 import inspect
 import os
 import threading
+import time
 from enum import Enum
-from typing import Any, Dict, Iterator, Optional, Union
+from typing import Any, Collection, Dict, Iterator, Optional, Union
 
 import dataclasses
 import warnings
@@ -31,7 +32,7 @@ from flamapy.core.exceptions import (
     PluginNotFound,
 )
 from flamapy.core.execution import Interruptible, Job, default_engine, run_and_wrap
-from flamapy.core.isolation import IsolatedCall, shares_memory
+from flamapy.core.isolation import Failures, IsolatedCall, first_result, shares_memory
 from flamapy.core.models import VariabilityModel
 from flamapy.core.models.language_level import LanguageLevel
 from flamapy.core.operations import (
@@ -192,6 +193,8 @@ class _Route:
     # Set when an explicitly requested backend does not support the model's language level:
     # the reason the call raises NoCompatibleBackendError when it is prepared.
     refusal: Optional[str] = None
+    # The plugins that the planner must not choose any more, with what happened to each.
+    failed: Failures = ()
     # Of a run_async job: set when nobody waits for it any more.
     interrupt_event: Optional[threading.Event] = None
 
@@ -221,11 +224,12 @@ def _check_inputs(descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]) 
 
 
 def _run_in_child(facade: 'FLAMAFeatureModel', backend_models: Dict[str, VariabilityModel],
-                  operation: str, call_kwargs: Dict[str, Any]) -> OperationResult[Any]:
+                  operation: str, call_kwargs: Dict[str, Any],
+                  failed: Failures) -> OperationResult[Any]:
     """What the process of a call with limits runs."""
     facade._backend_models = backend_models  # pylint: disable=protected-access
     descriptor = getattr(type(facade), operation)._facade_descriptor
-    return facade._run_here(descriptor, call_kwargs)  # pylint: disable=protected-access
+    return facade._run_here(descriptor, call_kwargs, failed)  # pylint: disable=protected-access
 
 
 class FLAMAFeatureModel:
@@ -444,7 +448,8 @@ class FLAMAFeatureModel:
                 or _env_flag('FLAMAPY_ALLOW_APPROXIMATE'))  # its deprecated name
 
     def _plan_operation(self, operation_name: str,
-                        inputs: Optional[Dict[str, Any]] = None) -> Plan:
+                        inputs: Optional[Dict[str, Any]] = None,
+                        exclude: Collection[str] = ()) -> Plan:
         """Ask the query planner which backend should run ``operation_name`` on this model
         with these inputs.
 
@@ -455,6 +460,7 @@ class FLAMAFeatureModel:
             model_level=self._language_level(),
             available_models=set(self._backend_models),
             inputs=inputs,
+            exclude=exclude,
         )
 
     def plan(self, operation: str) -> Plan:
@@ -475,12 +481,31 @@ class FLAMAFeatureModel:
 
     def _model_via_planner(self, descriptor: OperationDescriptor, route: _Route,
                            inputs: Dict[str, Any]) -> tuple[VariabilityModel, _Route]:
-        chosen = self._plan_operation(descriptor.name, inputs)
-        route = dataclasses.replace(route, planner=f'auto: {chosen.rationale}')
-        model = self.fm_model
-        for _, destination in chosen.transformation_chain:
-            model = self._transformed(model, destination, route.interrupt_event)
-        return model, route
+        """The model of the backend the planner chooses or, when it cannot be built (e.g. its
+        encoding is too large), of the next one."""
+        failed = dict(route.failed)
+        first_error: Optional[BaseException] = None
+        while True:
+            try:
+                chosen = self._plan_operation(descriptor.name, inputs, tuple(failed))
+            except NoCompatibleBackendError:
+                if first_error is not None:
+                    raise first_error  # pylint: disable=raise-missing-from
+                raise
+            model: VariabilityModel = self.fm_model
+            try:
+                for _, destination in chosen.transformation_chain:
+                    model = self._transformed(model, destination, route.interrupt_event)
+            except (FlamaException, MemoryError, RecursionError) as error:
+                first_error = first_error or error
+                failed[chosen.plugin_name] = (
+                    f'its model could not be built ({type(error).__name__}: {error})')
+                continue
+            planner = '; '.join([
+                f'auto: {chosen.rationale}',
+                *(f'chosen after {name}: {reason}' for name, reason in failed.items())])
+            return model, dataclasses.replace(
+                route, planner=planner, failed=tuple(failed.items()))
 
     def _prepare_operation(
         self, descriptor: OperationDescriptor, backend_arg: Optional[str],
@@ -536,22 +561,55 @@ class FLAMAFeatureModel:
         process that is stopped at the limits.
 
         The child starts with the backend models of this object, except those that another
-        thread is using now; those it builds are lost with it."""
+        thread is using now; those it builds are lost with it.
+
+        When the planner chooses the backend and its process fails, the next one is tried. If
+        half of the time has passed without an answer, the next one starts too, and the first
+        that ends gives the result."""
+        timeout = limits['timeout']
+        start = time.monotonic()
+
+        def attempt(failed: Failures) -> IsolatedCall:
+            left = dict(limits)
+            if timeout is not None and failed:
+                left['timeout'] = max(timeout - (time.monotonic() - start), _LOCK_POLL_SECONDS)
+            return self._start_isolated(descriptor, call_kwargs, left, failed)
+
+        # Two processes at a time would use twice the memory that the caller allows.
+        second_after = (timeout / 2 if timeout is not None and limits['memory_limit_mb'] is None
+                        else None)
+        call, envelope = first_result(self._planned_plugins(descriptor, call_kwargs), attempt,
+                                      second_after=second_after, cancel_event=cancel_event)
+        if warn:
+            for message, category in call.warnings:
+                warnings.warn(message, category, stacklevel=_caller_stacklevel())
+        result: OperationResult[Any] = envelope
+        return result
+
+    def _planned_plugins(self, descriptor: OperationDescriptor,
+                         call_kwargs: Dict[str, Any]) -> tuple[str, ...]:
+        """The plugins that can run the call, best first, when the planner chooses. Otherwise,
+        or if there is none, one name that stands for the only attempt."""
+        if self._route(descriptor, call_kwargs.get('backend')).auto:
+            try:
+                chosen = self._plan_operation(descriptor.name, call_kwargs)
+                return (chosen.plugin_name, *chosen.alternatives)
+            except NoCompatibleBackendError:
+                pass  # raised again in the child, as without limits
+        return ('the backend',)
+
+    def _start_isolated(self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any],
+                        limits: Dict[str, Any], failed: Failures) -> IsolatedCall:
         held = [lock for lock in map(_backend_lock, list(self._backend_models))
                 if lock.acquire(blocking=False)]
         free = {extension: model for extension, model in list(self._backend_models.items())
                 if _backend_lock(extension) in held and shares_memory()}
         try:
-            call = IsolatedCall(_run_in_child, self, free, descriptor.name, call_kwargs,
+            return IsolatedCall(_run_in_child, self, free, descriptor.name, call_kwargs, failed,
                                 label=f"'{descriptor.name}'", **limits)
         finally:
             for lock in held:
                 lock.release()
-        envelope: OperationResult[Any] = call.result(cancel_event)
-        if warn:
-            for message, category in call.warnings:
-                warnings.warn(message, category, stacklevel=_caller_stacklevel())
-        return envelope
 
     def __getstate__(self) -> Dict[str, Any]:
         """Without what cannot leave the process: the plugins and the solver models."""
@@ -563,14 +621,17 @@ class FLAMAFeatureModel:
         self.discover_metamodel = DiscoverMetamodels()
 
     def _run_here(
-        self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]
+        self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any], failed: Failures = (),
     ) -> OperationResult[Any]:
         backend_arg = call_kwargs.pop('backend', None)
         allow_partial_model = _partial_option(
             call_kwargs.pop('allow_partial_model', None),
             call_kwargs.pop('allow_approximate', None))
+        route = dataclasses.replace(
+            self._route(descriptor, backend_arg, allow_partial_model), failed=failed)
+        _warn_level_gap(route)
         operation, model, route = self._prepare_operation(
-            descriptor, backend_arg, call_kwargs, allow_partial_model)
+            descriptor, backend_arg, call_kwargs, allow_partial_model, route)
         # The hash is always the source feature model's (memoized there), whichever
         # backend model the operation actually runs on.
         with _using_backend(model.get_extension()):
