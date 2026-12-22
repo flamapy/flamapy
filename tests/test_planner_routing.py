@@ -159,6 +159,15 @@ def test_models_already_built_cost_nothing_to_the_planner():
     assert after.estimated_cost < before.estimated_cost
 
 
+def test_only_an_artifact_that_would_be_loaded_is_free_for_the_planner(monkeypatch):
+    monkeypatch.delenv('FLAMAPY_NO_CACHE', raising=False)
+    monkeypatch.setenv('FLAMAPY_BDD_BUILDER', 'python')
+    FLAMAFeatureModel(VALID_MODEL).configurations_number(backend='bdd')
+    assert 'cached artifact' in FLAMAFeatureModel(VALID_MODEL).plan('commonality').rationale
+    monkeypatch.setenv('FLAMAPY_BDD_CLAUSE_ORDER', 'model')  # another option, another artifact
+    assert 'cached artifact' not in FLAMAFeatureModel(VALID_MODEL).plan('commonality').rationale
+
+
 def test_plan_is_public_and_only_for_selectable_operations():
     fm = FLAMAFeatureModel(VALID_MODEL)
     chosen = fm.plan('configurations_number')
