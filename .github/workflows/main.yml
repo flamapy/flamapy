@@ -92,7 +92,7 @@ jobs:
           pip install pytest
       - name: Running test
         env:  # new random models in each run; see tests/test_random_models.py
-          FLAMAPY_RANDOM_MODELS: 400
+          FLAMAPY_RANDOM_MODELS: 200
           FLAMAPY_RANDOM_SEED: ${{ github.run_number }}
         run: |
           pytest

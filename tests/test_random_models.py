@@ -1,4 +1,4 @@
-"""Compare the backends, the planner and the UVL writer on small random models.
+"""Compare the backends, the planner and the writers on small random models.
 
 Every model must give the same answers with every backend that supports it, and the same number
 of configurations after writing and reading it again. The models are the same in every run,
@@ -8,16 +8,31 @@ except in the CI, which tries more of them (FLAMAPY_RANDOM_MODELS) and new ones 
 import os
 import random
 import warnings
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from flamapy.core.exceptions import FlamaException
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
-from flamapy.metamodels.fm_metamodel.transformations import UVLReader, UVLWriter
+from flamapy.metamodels.fm_metamodel.transformations import (
+    FeatureIDEReader,
+    FeatureIDEWriter,
+    GlencoeReader,
+    GlencoeWriter,
+    JSONReader,
+    JSONWriter,
+    UVLReader,
+    UVLWriter,
+)
 
 MODELS = int(os.environ.get('FLAMAPY_RANDOM_MODELS', '50'))
 SEED = int(os.environ.get('FLAMAPY_RANDOM_SEED', '0'))
 FEATURES = ['A', '"b c"', 'C', 'D', 'E']
+# The formats that only have Boolean constraints; UVL is compared on every model.
+BOOLEAN_FORMATS = [(JSONWriter, JSONReader, 'copy.json'),
+                   (GlencoeWriter, GlencoeReader, 'copy.gfm.json'),
+                   (FeatureIDEWriter, FeatureIDEReader, 'copy.xml')]
 OPERATIONS = ['satisfiable', 'core_features', 'dead_features', 'false_optional_features']
 
 
@@ -49,12 +64,16 @@ def _model(rng: random.Random, arithmetic: bool) -> str:
     group = rng.choice(['optional', 'or', 'alternative', '[1..3]'])
     constraints = [_arithmetic(rng) if arithmetic and rng.random() < 0.7 else _boolean(rng)  # noqa: PLR2004
                    for _ in range(rng.randint(1, 3))]
+    # The last feature goes next to the group of the root or, so that the formats that do not
+    # accept that (Glencoe) are compared too, inside it.
+    last = rng.choice([['        optional', f'            {declared[4]}'],
+                       ['                        optional', f'                            {declared[4]}']])
     return '\n'.join([
         'features', '    R', f'        {group}',
         *(f'            {text}' for text in declared[:3]),
         f'                {rng.choice(["mandatory", "optional"])}',
         f'                    {declared[3]}',
-        '        optional', f'            {declared[4]}',
+        *last,
         'constraints', *(f'    {text}' for text in constraints)]) + '\n'
 
 
@@ -74,6 +93,8 @@ def _answers(path: Path, backend: str) -> dict[str, object]:
 def test_the_answers_agree(tmp_path, arithmetic: bool, backends: list[str]) -> None:
     path, copy = tmp_path / 'model.uvl', tmp_path / 'copy.uvl'
     satisfiable = 0
+    formats = [(UVLWriter, UVLReader, 'copy_of_uvl.uvl')] + ([] if arithmetic else BOOLEAN_FORMATS)
+    compared: Counter[str] = Counter()
     for number in range(MODELS):
         text = _model(random.Random(f'{SEED}-{arithmetic}-{number}'), arithmetic)
         path.write_text(text)
@@ -83,7 +104,15 @@ def test_the_answers_agree(tmp_path, arithmetic: bool, backends: list[str]) -> N
             for backend in backends:
                 answers = _answers(path, backend)
                 assert answers == {name: expected[name] for name in answers}, f'{backend}\n{text}'
-            UVLWriter(str(copy), UVLReader(str(path)).transform()).transform()
-            assert _answers(copy, 'z3') == expected, f'after writing it\n{text}'
+            for writer, reader, name in formats:
+                written = str(tmp_path / name)
+                try:
+                    writer(written, UVLReader(str(path)).transform()).transform()
+                except FlamaException:  # the format cannot represent this model
+                    continue
+                UVLWriter(str(copy), reader(written).transform()).transform()
+                assert _answers(copy, 'z3') == expected, f'after {writer.__name__}\n{text}'
+                compared[writer.__name__] += 1
         satisfiable += bool(expected['satisfiable'])
     assert MODELS // 4 < satisfiable < MODELS  # the models are neither trivial nor all void
+    assert all(compared[writer.__name__] > MODELS // 5 for writer, _, _ in formats), compared
