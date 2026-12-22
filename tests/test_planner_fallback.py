@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from flamapy.core import isolation
 from flamapy.core.exceptions import (
     FlamaException,
     NoCompatibleBackendError,
@@ -15,6 +16,11 @@ from flamapy.interfaces.python import flamapy_feature_model as facade
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 VALID_MODEL = './resources/models/simple/valid_model.uvl'
+
+# These tests break a backend by patching it here, and only a forked process sees the patch.
+patched_child = pytest.mark.skipif(
+    not isolation.shares_memory(), reason='the process of the limits does not see the patches')
+LIMITS = [{}, pytest.param({'timeout': 60}, marks=patched_child)]
 
 
 @pytest.fixture(name='fm')
@@ -42,7 +48,7 @@ def _break_running(monkeypatch, extension, what):
     monkeypatch.setattr(facade, 'run_and_wrap', run)
 
 
-@pytest.mark.parametrize('limits', [{}, {'timeout': 60}])
+@pytest.mark.parametrize('limits', LIMITS)
 @pytest.mark.parametrize('error', [FlamaException, MemoryError])
 def test_the_next_backend_when_the_model_cannot_be_built(fm, monkeypatch, limits, error):
     planned = fm.plan('configurations_number')
@@ -61,14 +67,14 @@ def test_the_first_error_when_no_backend_works(fm, monkeypatch):
         fm.configurations_number()
 
 
-def test_a_named_backend_has_no_replacement(fm, monkeypatch):
+@pytest.mark.parametrize('limits', LIMITS)
+def test_a_named_backend_has_no_replacement(fm, monkeypatch, limits):
     _break_building(monkeypatch, 'bdd')
-    for limits in ({}, {'timeout': 60}):
-        with pytest.raises(FlamaException, match='bdd is too large'):
-            fm.configurations_number(backend='bdd', **limits)
+    with pytest.raises(FlamaException, match='bdd is too large'):
+        fm.configurations_number(backend='bdd', **limits)
 
 
-@pytest.mark.skipif(os.name != 'posix', reason='it kills the process')
+@patched_child
 def test_the_next_backend_when_the_solver_crashes(fm, monkeypatch):
     planned = fm.plan('configurations_number')
     _break_running(monkeypatch, planned.target_extension,
@@ -80,6 +86,7 @@ def test_the_next_backend_when_the_solver_crashes(fm, monkeypatch):
         fm.configurations_number(timeout=60, backend=planned.target_extension)
 
 
+@patched_child
 def test_the_next_backend_when_half_of_the_time_has_passed(fm, monkeypatch):
     planned = fm.plan('configurations_number')
     _break_running(monkeypatch, planned.target_extension, lambda: time.sleep(60))

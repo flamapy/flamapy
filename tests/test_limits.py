@@ -133,6 +133,7 @@ def test_a_platform_without_fork(monkeypatch):
         fm.commonality({'Nope': True}, timeout=60)
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='it is measured with ps or /proc')
 def test_the_cli_takes_a_memory_limit():
     done = subprocess.run(
         ['flamapy', 'satisfiable', VALID_MODEL, '--memory_limit_mb', '4000', '-v'],
