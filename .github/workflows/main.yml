@@ -66,12 +66,16 @@ jobs:
           mypy -p flamapy
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]  # the oldest and the newest supported
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.11
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -87,6 +91,9 @@ jobs:
           pip install .
           pip install pytest
       - name: Running test
+        env:  # new random models in each run; see tests/test_random_models.py
+          FLAMAPY_RANDOM_MODELS: 400
+          FLAMAPY_RANDOM_SEED: ${{ github.run_number }}
         run: |
           pytest
 
