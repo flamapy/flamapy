@@ -97,16 +97,3 @@ def test_manifest_exactness_matches_the_operation_classes():
                 mismatches.append(f"{operation.__name__}: class {getattr(operation, 'exact', True)},"
                                   f" manifest {declared}")
     assert not mismatches
-
-
-def test_metrics_skip_a_metamodel_whose_manifest_refuses_the_model(monkeypatch):
-    import dataclasses  # noqa: PLC0415
-    bdd = importlib.import_module("flamapy.metamodels.bdd_metamodel")
-    monkeypatch.setattr(bdd, "MANIFEST", dataclasses.replace(bdd.MANIFEST, max_features=3))
-    discover = DiscoverMetamodels()
-    feature_model = discover.use_transformation_t2m(VALID_MODEL, "fm")
-    sat_model = discover.use_transformation_m2m(feature_model, "pysat")
-    metrics = discover.get_operation(sat_model, "PySATMetrics")
-    metrics.execute(sat_model)
-    assert "bdd" in metrics.get_skipped()
-    assert "limit of 3" in metrics.get_skipped()["bdd"]

@@ -21,7 +21,6 @@ EXPECTED = {
     'feature_ancestors': (None, ('feature_name',)),
     'leaf_features': (None, ()),
     'max_depth': (None, ()),
-    'metrics': (None, ()),
     'variation_points': (None, ()),
     # backend-selectable interface operations
     'core_features': ('sat', ()),

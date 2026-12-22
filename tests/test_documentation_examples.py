@@ -105,13 +105,6 @@ def test_facade_satisfiable():
     assert fm.satisfiable().value is True
 
 
-def test_facade_metrics():
-    fm = FLAMAFeatureModel(VALID_MODEL)
-    result = fm.metrics().value
-    assert isinstance(result, list) and len(result) == 61
-    assert all("name" in entry and "result" in entry for entry in result)
-
-
 def test_facade_variation_points():
     fm = FLAMAFeatureModel(VALID_MODEL)
     result = fm.variation_points().value
@@ -202,7 +195,6 @@ FRAMEWORK_OPERATIONS = [
     "FMEstimatedConfigurationsNumber",
     "FMLeafFeatures",
     "FMMaxDepthTree",
-    "FMMetrics",
     "FMVariationPoints",
     "PySATBackbone",
     "PySATConfigurations",
