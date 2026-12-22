@@ -9,6 +9,7 @@ from flamapy.core.exceptions import (
     FlamaException,
     InputFileNotFound,
     InvalidInput,
+    OperationNotFound,
 )
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
@@ -74,3 +75,8 @@ def test_the_cli_fails_when_the_file_is_missing():
     assert done.returncode == 1
     assert done.stdout == ''
     assert "There is no file 'nope.uvl'" in done.stderr
+
+
+def test_a_backend_without_the_operation_names_the_ones_that_have_it(fm):
+    with pytest.raises(OperationNotFound, match="'bdd' plugin does not have .* pysat"):
+        fm.atomic_sets(backend='bdd')
