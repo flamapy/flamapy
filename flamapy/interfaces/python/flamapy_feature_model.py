@@ -156,9 +156,9 @@ class FLAMAFeatureModel:
         ``FLAMAPY_BACKEND`` is unset) the query planner chooses the backend per operation,
         the one with the lowest estimated time on the model. A per-call ``backend=`` overrides both.
 
-        ``allow_approximate`` lets the planner choose approximate implementations (e.g.
-        sharpsat's ApproxMC counting, or the structural core features that ignore
-        cross-tree constraints); by default it only picks exact ones. It also lets a pinned
+        The planner only picks exact implementations; the approximate ones (e.g. sharpsat's
+        ApproxMC counting, or the structural core features that ignore cross-tree
+        constraints) run when their backend is named. ``allow_approximate`` lets a pinned
         backend that does not support the model's language level (e.g. ``'sat'`` on a model
         with arithmetic constraints) analyse the part of the model it supports, with a
         warning and a result marked inexact; by default that call raises
@@ -288,7 +288,6 @@ class FLAMAFeatureModel:
 
     def _model_for(
         self, descriptor: OperationDescriptor, route: _Route,
-        allow_approximate: Optional[bool] = None,
     ) -> tuple[VariabilityModel, _Route]:
         """Build the route's target model, lazily transforming (and caching) fm->backend.
 
@@ -301,8 +300,7 @@ class FLAMAFeatureModel:
         if route.refusal is not None:
             raise NoCompatibleBackendError(route.refusal)
         if route.auto:
-            return self._model_via_planner(
-                descriptor, route, self._approximate_allowed(allow_approximate))
+            return self._model_via_planner(descriptor, route)
         return self._backend_model(_BACKEND_ALIAS.get(route.name, route.name)), route
 
     def _backend_model(self, extension: str) -> VariabilityModel:
@@ -331,7 +329,7 @@ class FLAMAFeatureModel:
             return self.allow_approximate
         return _env_flag('FLAMAPY_ALLOW_APPROXIMATE')
 
-    def _plan_operation(self, operation_name: str, allow_approximate: bool = False) -> Plan:
+    def _plan_operation(self, operation_name: str) -> Plan:
         """Ask the query planner which backend should run ``operation_name`` on this model.
 
         The backend models this facade has already built count as free for the planner.
@@ -348,28 +346,27 @@ class FLAMAFeatureModel:
             m2m_edges=edges,
             artifact_available=lambda ext: artifact_cache.available_for(model_hash, ext),
             available_models=set(self._backend_models),
-            allow_approximate=allow_approximate,
         )
 
-    def plan(self, operation: str, *, allow_approximate: Optional[bool] = None) -> Plan:
+    def plan(self, operation: str) -> Plan:
         """Which backend the query planner would run ``operation`` on this model, and why.
 
         Returns the planner's :class:`~flamapy.core.planner.Plan` (plugin, target extension,
         transformation chain, rationale, estimated cost in ms, alternatives) without running
         anything. Raises :class:`~flamapy.core.exceptions.NoCompatibleBackendError` when no
         installed plugin can run the operation on this model, and ``FlamaException`` when
-        ``operation`` is not a backend-selectable facade operation. ``allow_approximate``
-        falls back to the model's setting and the environment, like the operations do.
+        ``operation`` is not a backend-selectable facade operation. Approximate
+        implementations are never planned: name their backend in the call to use them.
         """
         method = getattr(type(self), operation, None)
         descriptor = getattr(method, '_facade_descriptor', None)
         if descriptor is None or not descriptor.selectable_backend:
             raise FlamaException(f"'{operation}' is not a backend-selectable facade operation.")
-        return self._plan_operation(operation, self._approximate_allowed(allow_approximate))
+        return self._plan_operation(operation)
 
-    def _model_via_planner(self, descriptor: OperationDescriptor, route: _Route,
-                           allow_approximate: bool = False) -> tuple[VariabilityModel, _Route]:
-        chosen = self._plan_operation(descriptor.name, allow_approximate)
+    def _model_via_planner(self, descriptor: OperationDescriptor, route: _Route
+                           ) -> tuple[VariabilityModel, _Route]:
+        chosen = self._plan_operation(descriptor.name)
         route = dataclasses.replace(route, planner=f'auto: {chosen.rationale}')
         model = self.fm_model
         for _, destination in chosen.transformation_chain:
@@ -389,7 +386,7 @@ class FLAMAFeatureModel:
         if route is None:
             route = self._route(descriptor, backend_arg, allow_approximate)
             _warn_level_gap(route)
-        model, route = self._model_for(descriptor, route, allow_approximate)
+        model, route = self._model_for(descriptor, route)
         operation = self.discover_metamodel.get_operation(model, descriptor.operation)
         if descriptor.input_adapter is not None:
             descriptor.input_adapter(operation, self, call_kwargs)
@@ -537,9 +534,9 @@ def _run_producer(
 
 _SELECTABLE_NOTE = (
     '\n\n``backend`` pins the plugin that runs the operation; left unset (or ``"auto"``) the '
-    'query planner chooses. ``allow_approximate`` accepts approximate results: the planner may '
-    'choose approximate implementations, and a pinned backend that does not support the '
-    "model's language level analyses the part it supports instead of raising.")
+    'query planner chooses among the exact implementations. With ``allow_approximate``, a pinned '
+    "backend that does not support the model's language level analyses the part it supports "
+    'instead of raising.')
 
 
 def _make_operation_method(descriptor: OperationDescriptor) -> Any:

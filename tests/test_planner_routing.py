@@ -130,21 +130,24 @@ def test_typed_models_with_strings_go_to_z3_and_never_to_the_structural_core():
     assert 'INFORMATION_TYPE' in core  # implied by a constraint: the structural core misses it
 
 
-def test_exact_core_features_are_kept_when_the_approximate_ones_save_little():
+def test_the_planner_never_chooses_an_approximate_implementation(monkeypatch):
+    monkeypatch.setenv('FLAMAPY_ALLOW_APPROXIMATE', '1')
     typed = FLAMAFeatureModel(TYPED_MODEL)
-    typed.core_features()
-    assert typed.last_result.backend == 'z3'
-    typed.core_features(allow_approximate=True)
-    assert typed.last_result.backend == 'z3' and typed.last_result.exact is True
+    result = typed.core_features(allow_approximate=True)
+    assert result.backend == 'z3' and result.exact is True
+    assert 'fm' not in FLAMAFeatureModel(VALID_MODEL).plan('core_features').alternatives
+
+
+def test_an_approximate_implementation_runs_when_its_backend_is_named():
+    result = FLAMAFeatureModel(VALID_MODEL).core_features(backend='fm')
+    assert result.backend == 'fm' and result.exact is False
 
 
 @requires_sharpsat
-def test_approximate_counting_needs_permission():
-    fm = FLAMAFeatureModel(VALID_MODEL)
-    fm.configurations_number()
-    assert fm.last_result.backend in COUNTERS
-    chosen = fm._plan_operation('configurations_number', allow_approximate=True)
-    assert 'sharpsat' in chosen.alternatives  # a candidate now, still not the cheapest
+def test_approximate_counting_is_not_planned():
+    chosen = FLAMAFeatureModel(VALID_MODEL).plan('configurations_number')
+    assert 'sharpsat' not in (chosen.plugin_name, *chosen.alternatives)
+    assert FLAMAFeatureModel(VALID_MODEL).configurations_number(backend='sharpsat').exact is False
 
 
 def test_models_already_built_cost_nothing_to_the_planner():
@@ -160,9 +163,6 @@ def test_plan_is_public_and_only_for_selectable_operations():
     fm = FLAMAFeatureModel(VALID_MODEL)
     chosen = fm.plan('configurations_number')
     assert chosen.target_extension in COUNTERS
-    # The structural core features would save about 1 ms: not worth an inexact answer.
-    chosen = fm.plan('core_features', allow_approximate=True)
-    assert chosen.plugin_name != 'fm' and 'fm' in chosen.alternatives
     with pytest.raises(FlamaException):
         fm.plan('explain_void_model')  # fixed backend: nothing to plan
 
