@@ -130,13 +130,12 @@ def test_typed_models_with_strings_go_to_z3_and_never_to_the_structural_core():
     assert 'INFORMATION_TYPE' in core  # implied by a constraint: the structural core misses it
 
 
-def test_structural_core_features_only_with_allow_approximate():
+def test_exact_core_features_are_kept_when_the_approximate_ones_save_little():
     typed = FLAMAFeatureModel(TYPED_MODEL)
     typed.core_features()
     assert typed.last_result.backend == 'z3'
     typed.core_features(allow_approximate=True)
-    assert typed.last_result.backend == 'fm'
-    assert 'approximate' in typed.last_result.planner
+    assert typed.last_result.backend == 'z3' and typed.last_result.exact is True
 
 
 @requires_sharpsat
@@ -161,9 +160,9 @@ def test_plan_is_public_and_only_for_selectable_operations():
     fm = FLAMAFeatureModel(VALID_MODEL)
     chosen = fm.plan('configurations_number')
     assert chosen.target_extension in COUNTERS
-    # The structural core features cost less than building the SAT model.
-    assert fm.plan('core_features', allow_approximate=True).plugin_name == 'fm'
-    assert fm.plan('core_features').plugin_name != 'fm'
+    # The structural core features would save about 1 ms: not worth an inexact answer.
+    chosen = fm.plan('core_features', allow_approximate=True)
+    assert chosen.plugin_name != 'fm' and 'fm' in chosen.alternatives
     with pytest.raises(FlamaException):
         fm.plan('explain_void_model')  # fixed backend: nothing to plan
 
