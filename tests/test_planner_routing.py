@@ -131,9 +131,9 @@ def test_typed_models_with_strings_go_to_z3_and_never_to_the_structural_core():
 
 
 def test_the_planner_never_chooses_an_approximate_implementation(monkeypatch):
-    monkeypatch.setenv('FLAMAPY_ALLOW_APPROXIMATE', '1')
+    monkeypatch.setenv('FLAMAPY_ALLOW_PARTIAL_MODEL', '1')
     typed = FLAMAFeatureModel(TYPED_MODEL)
-    result = typed.core_features(allow_approximate=True)
+    result = typed.core_features(allow_partial_model=True)
     assert result.backend == 'z3' and result.exact is True
     assert 'fm' not in FLAMAFeatureModel(VALID_MODEL).plan('core_features').alternatives
 
@@ -197,10 +197,10 @@ def test_a_pinned_backend_below_the_model_level_is_refused(arithmetic_model, bac
 
 
 @pytest.mark.parametrize('backend', ['sat', 'bdd'])
-def test_allow_approximate_accepts_it_with_a_warning(arithmetic_model, backend):
+def test_allow_partial_model_accepts_it_with_a_warning(arithmetic_model, backend):
     fm = FLAMAFeatureModel(arithmetic_model)
     with pytest.warns(UserWarning, match="constraints beyond the backend's level are ignored"):
-        result = fm.satisfiable(backend=backend, allow_approximate=True)
+        result = fm.satisfiable(backend=backend, allow_partial_model=True)
     assert result.value is True and result.exact is False
 
 
@@ -223,7 +223,7 @@ def test_boolean_model_does_not_warn(backend, recwarn):
 def test_inexact_flag_does_not_leak_into_the_next_call(arithmetic_model):
     fm = FLAMAFeatureModel(arithmetic_model)
     with pytest.warns(UserWarning):
-        fm.satisfiable(backend='sat', allow_approximate=True)
+        fm.satisfiable(backend='sat', allow_partial_model=True)
     assert fm.last_result.exact is False
     assert fm.satisfiable(backend='z3').value is False
     assert fm.last_result.exact is True
@@ -241,7 +241,7 @@ def test_the_refusal_only_recommends_a_backend_that_supports_the_model(tmp_path)
             fm.satisfiable(backend=backend)
         assert 'Use backend=' not in str(refusal.value)
         with pytest.warns(UserWarning, match='the result is not exact') as record:
-            fm.satisfiable(backend=backend, allow_approximate=True)
+            fm.satisfiable(backend=backend, allow_partial_model=True)
         assert 'Use backend=' not in str(record[0].message)
         assert fm.last_result.exact is False
     with pytest.raises(NoCompatibleBackendError):

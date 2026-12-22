@@ -37,13 +37,16 @@ class FLAMAFeatureModel:
     model_path: str
     fm_model: FeatureModel
     backend: Optional[Backend]
-    allow_approximate: Optional[bool]
+    allow_partial_model: Optional[bool]
     last_result: Optional[OperationResult[Any]]
     def __init__(self, model_path: str, backend: Optional[str] = ...,
-                 *, allow_approximate: Optional[bool] = ...,
-                 raise_errors: Optional[bool] = ...) -> None: ...
+                 *, allow_partial_model: Optional[bool] = ...,
+                 allow_malformed_model: Optional[bool] = ...,
+                 raise_errors: Optional[bool] = ...,
+                 allow_approximate: Optional[bool] = ...) -> None: ...
     def plan(self, operation: str) -> Plan: ...
-    def _plan_operation(self, operation_name: str) -> Plan: ...
+    def _plan_operation(self, operation_name: str,
+                        inputs: Optional[Dict[str, Any]] = ...) -> Plan: ...
     def run_async(self, operation: str, **kwargs: Any) -> Any: ...
     def iter_configurations(self, backend: Optional[str] = ...) -> Any: ...
 '''
@@ -67,7 +70,7 @@ def _method_signature(descriptor: OperationDescriptor) -> str:
     if descriptor.selectable_backend:
         params.append('backend: Optional[str] = ...')
         params.append('*')
-        params.append('allow_approximate: Optional[bool] = ...')
+        params.append('allow_partial_model: Optional[bool] = ...')
     return ', '.join(params)
 
 

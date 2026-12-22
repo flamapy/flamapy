@@ -77,7 +77,7 @@ def extract_commands(
     ("model_path", str, "Path to the feature model file"),
 )
 def plan_command(args):  # type: ignore
-    fm = FLAMAFeatureModel(args.model_path)
+    fm = FLAMAFeatureModel(args.model_path, allow_malformed_model=args.allow_malformed_model)
     try:
         chosen = fm.plan(args.operation)
     except FlamaException as error:
@@ -182,6 +182,12 @@ def resolve_annotation_type(annotation: Any) -> type:
     return annotation if isinstance(annotation, type) else str
 
 
+def _add_malformed_option(subparser):  # type: ignore
+    subparser.add_argument(
+        "--allow_malformed_model", action="store_true", default=None,
+        help="Analyse a model that is unclear (e.g. it repeats a feature) instead of rejecting it")
+
+
 def setup_dynamic_commands(subparsers, dynamic_commands):  # type: ignore
     for name, docstring, method, parameters, _ in dynamic_commands:
         subparser = subparsers.add_parser(name, help=_summary(docstring), description=docstring)
@@ -193,8 +199,11 @@ def setup_dynamic_commands(subparsers, dynamic_commands):  # type: ignore
                 if param.default == param.empty:  # Positional argument
                     subparser.add_argument(arg_name, type=arg_type, help=arg_type.__name__)
                 elif arg_type is bool:  # Boolean flag (type=bool would parse 'False' as True)
+                    # The 2.9 name of the option still works.
+                    old_names = (["--allow_approximate"]
+                                 if arg_name == "allow_partial_model" else [])
                     subparser.add_argument(
-                        f"--{arg_name}",
+                        f"--{arg_name}", *old_names,
                         action=argparse.BooleanOptionalAction,
                         default=param.default,
                         help="Optional bool",
@@ -206,6 +215,7 @@ def setup_dynamic_commands(subparsers, dynamic_commands):  # type: ignore
                         default=param.default,
                         help=f"Optional {arg_type.__name__}",
                     )
+        _add_malformed_option(subparser)
         subparser.add_argument(
             "-v", "--verbose", action="store_true",
             help="Also print the result's provenance (plugin, backend, exact, wall time)")
@@ -221,6 +231,8 @@ def setup_manual_commands(subparsers, manual_commands):  # type: ignore
         for arg in args:
             arg_name, arg_type, arg_help = arg
             subparser.add_argument(arg_name, type=arg_type, help=arg_help)
+        if any(arg[0] == "model_path" for arg in args):
+            _add_malformed_option(subparser)
         subparser.set_defaults(func=func)
 
 
@@ -247,13 +259,16 @@ def _print_provenance(envelope) -> None:  # type: ignore
           f"backend: {envelope.backend}", file=sys.stderr)
     print(f"exact: {envelope.exact}  wall_time: {envelope.wall_time:.6f}s  "
           f"cache_hit: {envelope.cache_hit}", file=sys.stderr)
+    for caveat in envelope.caveats:
+        print(f"caveat: {caveat}", file=sys.stderr)
     if envelope.planner is not None:
         print(f"planner: {envelope.planner}", file=sys.stderr)
     print(f"model_hash: {envelope.model_hash}", file=sys.stderr)
 
 
 def _execute_dynamic(args: argparse.Namespace) -> None:
-    cls_instance = FLAMAFeatureModel(args.model_path)
+    cls_instance = FLAMAFeatureModel(
+        args.model_path, allow_malformed_model=args.allow_malformed_model)
     method_parameters = [param.name for param in args.parameters]
     command_args = {k: v for k, v in vars(args).items() if k in method_parameters}
     descriptor = getattr(
@@ -282,17 +297,16 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
 def execute_command(args: argparse.Namespace) -> None:
     try:
         if hasattr(args, "method_name"):
-            try:
-                _execute_dynamic(args)
-            except FlamaException as flama_error:
-                # Operations raise instead of returning None (since 3.0).
-                print(f"Error: {flama_error}", file=sys.stderr)
-                sys.exit(1)
+            _execute_dynamic(args)
         else:
             func = args.func
             result = func(args)
             if result is not None:
                 print(result)
+    except FlamaException as flama_error:
+        # Reading a model and operations raise instead of returning None (since 3.0).
+        print(f"Error: {flama_error}", file=sys.stderr)
+        sys.exit(1)
     except FileNotFoundError as fnf_error:
         print(f"File not found error: {fnf_error}")
     except TypeError as type_error:

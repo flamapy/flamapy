@@ -1,7 +1,7 @@
 """Pinning a backend that cannot represent the model's language level (e.g. 'sat'/'bdd' on a
 model with arithmetic constraints) would silently drop those constraints. Since 3.0 the call
 raises NoCompatibleBackendError instead of reporting a confidently-wrong result; with
-allow_approximate=True it analyses the part of the model the backend supports, warns, and marks
+allow_partial_model=True it analyses the part of the model the backend supports, warns, and marks
 the result inexact (the 2.9 behaviour). A model the backend *can* handle must not warn.
 Regression test for flamapy/flamapy#3.
 """
@@ -51,15 +51,15 @@ def test_sat_on_arithmetic_model_raises(tmp_path) -> None:
 
 def test_bdd_on_arithmetic_model_raises(tmp_path) -> None:
     fm = _model(tmp_path, ARITHMETIC_MODEL)
-    with pytest.raises(NoCompatibleBackendError, match="allow_approximate=True"):
+    with pytest.raises(NoCompatibleBackendError, match="allow_partial_model=True"):
         fm.configurations_number(backend="bdd")
 
 
 @pytest.mark.parametrize("backend", ["sat", "bdd"])
-def test_allow_approximate_analyses_the_boolean_part_and_warns(tmp_path, backend) -> None:
+def test_allow_partial_model_analyses_the_boolean_part_and_warns(tmp_path, backend) -> None:
     fm = _model(tmp_path, ARITHMETIC_MODEL)
     with pytest.warns(UserWarning, match="not exact"):
-        result = fm.satisfiable(backend=backend, allow_approximate=True)
+        result = fm.satisfiable(backend=backend, allow_partial_model=True)
     # The dropped arithmetic constraint makes the Boolean part satisfiable.
     assert result.value is True and result.exact is False
 

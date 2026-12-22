@@ -4,6 +4,7 @@ import warnings
 
 import pytest
 
+from flamapy.core.exceptions import MalformedModelError
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 SPIRITS = ('features\n    Spirits\n        alternative\n            Gin\n            Rum\n'
@@ -70,10 +71,13 @@ def test_the_same_model_referenced_twice_under_one_alias_gives_independent_subtr
     'features\n    Mix\n        optional\n            Three\n                mandatory\n'
     '                    Sp\n            Two\n                mandatory\n                    Sp\n',
 ])
-def test_repeated_feature_names_warn(tmp_path, main):
-    with pytest.warns(UserWarning, match='cannot be guaranteed') as record:
-        fm = _model(tmp_path, main)
+def test_repeated_feature_names_are_rejected_unless_allowed(tmp_path, main):
+    with pytest.raises(MalformedModelError, match=r"feature 'Sp' is declared twice \(lines 6 and 9\)"):
+        _model(tmp_path, main)
+    with pytest.warns(UserWarning, match='may not be exact') as record:
+        fm = FLAMAFeatureModel(str(tmp_path / 'Mix.uvl'), allow_malformed_model=True)
     assert record[0].filename == __file__
-    # The backend does not approximate anything: the warning is the only signal.
-    fm.satisfiable(backend='sat').value
-    assert fm.last_result.exact is True
+    result = fm.satisfiable(backend='sat')
+    assert result.exact is False
+    assert result.caveats == ("malformed model: feature 'Sp' is declared twice (lines 6 and 9)",)
+

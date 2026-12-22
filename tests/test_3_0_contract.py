@@ -62,9 +62,9 @@ def test_raise_errors_false_is_ignored_with_a_warning(monkeypatch):
 
 
 def test_explicit_false_overrides_the_environment(monkeypatch):
-    monkeypatch.setenv("FLAMAPY_ALLOW_APPROXIMATE", "1")
-    assert FLAMAFeatureModel(VALID_MODEL)._approximate_allowed(None) is True
-    assert FLAMAFeatureModel(VALID_MODEL, allow_approximate=False)._approximate_allowed(None) is False
+    monkeypatch.setenv("FLAMAPY_ALLOW_PARTIAL_MODEL", "1")
+    assert FLAMAFeatureModel(VALID_MODEL)._partial_allowed(None) is True
+    assert FLAMAFeatureModel(VALID_MODEL, allow_partial_model=False)._partial_allowed(None) is False
 
 
 def test_flags_are_keyword_only():
@@ -79,9 +79,9 @@ def test_producers_return_the_envelope_and_raise():
         FLAMAFeatureModel.generate_random_feature_model(language_level="nonsense")
 
 
-def test_selectable_docstrings_explain_allow_approximate():
-    assert "allow_approximate" in FLAMAFeatureModel.core_features.__doc__
-    assert "allow_approximate" not in (FLAMAFeatureModel.leaf_features.__doc__ or "")
+def test_selectable_docstrings_explain_allow_partial_model():
+    assert "allow_partial_model" in FLAMAFeatureModel.core_features.__doc__
+    assert "allow_partial_model" not in (FLAMAFeatureModel.leaf_features.__doc__ or "")
 
 
 def test_manifest_exactness_matches_the_operation_classes():

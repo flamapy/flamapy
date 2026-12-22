@@ -39,8 +39,16 @@ from flamapy.core.operations import (
 )
 from flamapy.core.planner import Plan, plan as plan_backend
 from flamapy.metamodels.configuration_metamodel.models import Configuration
-from flamapy.metamodels.fm_metamodel.models import FeatureModel
+from flamapy.metamodels.fm_metamodel.models import (
+    FeatureModel,
+    describe_malformations,
+    find_malformations,
+    malformed_model_error,
+)
 from flamapy.metamodels.fm_metamodel.transformations import FlatFM
+from flamapy.metamodels.fm_metamodel.transformations.constraint_support import (
+    non_boolean_constraints,
+)
 from flamapy.metamodels.fm_metamodel.operations.fm_language_level import (
     calculate_language_level,
 )
@@ -89,6 +97,20 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, '').strip().lower() in _TRUE_VALUES
 
 
+def _partial_option(allow_partial_model: Optional[bool],
+                    allow_approximate: Optional[bool]) -> Optional[bool]:
+    """``allow_partial_model``, or its name in 2.9 with a deprecation warning."""
+    if allow_approximate is None:
+        return allow_partial_model
+    if allow_partial_model is not None:
+        raise FlamaException(
+            'allow_approximate is the old name of allow_partial_model: pass only the new one.')
+    warnings.warn(
+        'allow_approximate is deprecated: it was renamed to allow_partial_model, because it is '
+        'not about approximate algorithms.', DeprecationWarning, stacklevel=_caller_stacklevel())
+    return allow_approximate
+
+
 def _caller_stacklevel() -> int:
     """The ``warnings.warn`` stacklevel, for its caller, of the first frame outside this module:
     the user's call, whichever facade entry point (operation method, iter_configurations) it
@@ -114,20 +136,21 @@ class _Route:
     planner: Optional[str] = None
     # Set when a fixed-backend operation's backend ignores part of the model (its manifest
     # does not support the model's language level): the warning to emit; the result is
-    # then not exact.
+    # then not exact, for the reason in ``caveat``.
     level_gap: Optional[str] = None
+    caveat: Optional[str] = None
     # Set when an explicitly requested backend does not support the model's language level:
     # the reason the call raises NoCompatibleBackendError when it is prepared.
     refusal: Optional[str] = None
 
 
-def _stamp(envelope: OperationResult[Any], route: _Route,
-           model: VariabilityModel) -> OperationResult[Any]:
-    """Record on a result envelope how its backend was chosen and whether it is exact."""
+def _stamp(envelope: OperationResult[Any], route: _Route, model: VariabilityModel,
+           caveats: tuple[str, ...]) -> OperationResult[Any]:
+    """Record on a result envelope how its backend was chosen and why it may not be exact."""
     if route.planner is not None:
         envelope = dataclasses.replace(envelope, planner=route.planner)
-    if route.level_gap is not None:
-        envelope = dataclasses.replace(envelope, exact=False)
+    envelope = envelope.with_caveats(
+        *caveats, *([route.caveat] if route.caveat is not None else []))
     if getattr(model, '_flamapy_cache_hit', False):
         envelope = dataclasses.replace(envelope, cache_hit=True)
     return envelope
@@ -145,9 +168,11 @@ class FLAMAFeatureModel:
     them as normal methods, e.g. ``FLAMAFeatureModel(path).satisfiable()``.
     """
 
-    def __init__(self, model_path: str, backend: Optional[str] = None, *,
-                 allow_approximate: Optional[bool] = None,
-                 raise_errors: Optional[bool] = None) -> None:
+    def __init__(self, model_path: str, backend: Optional[str] = None, *,  # noqa: PLR0913
+                 allow_partial_model: Optional[bool] = None,
+                 allow_malformed_model: Optional[bool] = None,
+                 raise_errors: Optional[bool] = None,
+                 allow_approximate: Optional[bool] = None) -> None:
         """``model_path`` is the filesystem path to the model (UVL, FaMaXML or FeatureIDE).
 
         ``backend`` optionally pins a workspace-wide backend ("sat", "bdd" or "z3", plus
@@ -158,56 +183,64 @@ class FLAMAFeatureModel:
 
         The planner only picks exact implementations; the approximate ones (e.g. sharpsat's
         ApproxMC counting, or the structural core features that ignore cross-tree
-        constraints) run when their backend is named. ``allow_approximate`` lets a pinned
+        constraints) run when their backend is named. ``allow_partial_model`` lets a pinned
         backend that does not support the model's language level (e.g. ``'sat'`` on a model
         with arithmetic constraints) analyse the part of the model it supports, with a
         warning and a result marked inexact; by default that call raises
-        ``NoCompatibleBackendError``. ``None`` falls back to ``FLAMAPY_ALLOW_APPROXIMATE=1``;
-        a per-call ``allow_approximate=`` overrides both.
+        ``NoCompatibleBackendError``. ``None`` falls back to ``FLAMAPY_ALLOW_PARTIAL_MODEL=1``;
+        a per-call ``allow_partial_model=`` overrides both. ``allow_approximate`` is its
+        deprecated name.
+
+        A malformed model raises ``MalformedModelError``: one that does not say which model its
+        author meant, because it repeats a feature, or an attribute in a feature, uses in a
+        constraint something that is not declared, or imports a model that is not there. (A
+        model without products is well formed: that is what ``satisfiable`` tells.)
+        ``allow_malformed_model`` reads it anyway, with a warning, and its results are marked
+        inexact, with the problems in ``caveats``. ``None`` falls back to
+        ``FLAMAPY_ALLOW_MALFORMED_MODEL=1``.
 
         ``raise_errors`` is accepted for compatibility with 2.9 and has no effect: since 3.0
         a failing operation always raises its ``FlamaException``. ``raise_errors=False``
         warns that it is ignored.
 
-        Both flags are keyword-only.
+        The flags are keyword-only.
         """
         self.model_path = model_path
         self.discover_metamodel = DiscoverMetamodels()
-        self.fm_model = self._read(model_path)
-        # The backends identify a feature by its name, so two features with one name are
-        # analysed as a single feature: no result on such a model can be trusted. The result
-        # envelopes still say exact=True, which only tells whether the backend approximates.
-        repeated = self._repeated_names()
-        if repeated:
+        if allow_malformed_model is None:
+            allow_malformed_model = _env_flag('FLAMAPY_ALLOW_MALFORMED_MODEL')
+        self.fm_model = self._read(model_path, allow_malformed_model)
+        if self.fm_model.malformations:
             warnings.warn(
-                f"The model has {len(repeated)} feature name(s) used by more than one "
-                f"feature ({', '.join(repeated)}). Features are identified by name, so the "
-                "analysis results on this model cannot be guaranteed.",
-                UserWarning, stacklevel=2)
+                f"Malformed model: {describe_malformations(self.fm_model.malformations)}. The "
+                "analysis results on it may not be exact.", UserWarning, stacklevel=2)
         if raise_errors is False:
             warnings.warn(
                 "raise_errors=False is ignored: since flamapy 3.0 a failing operation always "
                 "raises its FlamaException. The parameter will be removed.",
                 DeprecationWarning, stacklevel=2)
         self.backend = Backend(backend) if backend is not None else None
-        self.allow_approximate = allow_approximate
+        self.allow_partial_model = _partial_option(allow_partial_model, allow_approximate)
         self._backend_models: Dict[str, VariabilityModel] = {}
         # The envelope the last executed operation returned (value, plugin, backend, exact,
         # wall time, model hash, planner).
         self.last_result: Optional[OperationResult] = None
         self._model_language_level: Optional[LanguageLevel] = None
 
-    def _read(self, model_path: str) -> FeatureModel:
-        model = self.discover_metamodel.use_transformation_t2m(model_path, "fm")
+    def _read(self, model_path: str, allow_malformed_model: bool) -> FeatureModel:
+        model = self.discover_metamodel.use_transformation_t2m(
+            model_path, "fm", allow_malformed_model=allow_malformed_model)
         if getattr(model, 'imports', None):
             # The analyses work on one tree: without this the imported models would count
             # as leaf features, and their features and constraints would be ignored.
             model = FlatFM(model).transform()
+        # The UVL reader checks the model itself, and knows the lines of the problems.
+        problems = model.malformations
+        if problems is None:
+            problems = model.malformations = find_malformations(model)
+        if problems and not allow_malformed_model:
+            raise malformed_model_error(problems)
         return model
-
-    def _repeated_names(self) -> list[str]:
-        names = [feature.name for feature in self.fm_model.get_features()]
-        return sorted({name for name in names if names.count(name) > 1})
 
     def _as_configuration(
         self, configuration: Union[str, Dict[str, Any], Configuration]
@@ -224,7 +257,7 @@ class FLAMAFeatureModel:
         return self.discover_metamodel.use_transformation_t2m(configuration, "configuration")
 
     def _route(self, descriptor: OperationDescriptor, backend_arg: Optional[str],
-               allow_approximate: Optional[bool] = None) -> _Route:
+               allow_partial_model: Optional[bool] = None) -> _Route:
         """Decide which backend a call runs on, without building anything.
 
         A backend-selectable operation runs on the backend pinned by the per-call
@@ -239,16 +272,30 @@ class FLAMAFeatureModel:
             fixed = descriptor.default_backend
             if fixed is None:
                 return _Route()
-            return _Route(name=fixed, level_gap=self._level_gap(fixed, selectable=False))
+            gap = self._level_gap(fixed, selectable=False)
+            return _Route(name=fixed, level_gap=gap,
+                          caveat=self._partial_caveat(fixed) if gap is not None else None)
         explicit = backend_arg or self.backend or os.environ.get('FLAMAPY_BACKEND')
         name = explicit.value if isinstance(explicit, Backend) else explicit
         if not name or name == Backend.AUTO.value:
             return _Route(name=Backend.AUTO.value, auto=True)
         gap = self._level_gap(name, selectable=True)
-        if gap is not None and self._approximate_allowed(allow_approximate):
+        if gap is not None and self._partial_allowed(allow_partial_model):
             return _Route(name=name, planner='explicit',
-                          level_gap=self._level_gap(name, selectable=False))
+                          level_gap=self._level_gap(name, selectable=False),
+                          caveat=self._partial_caveat(name))
         return _Route(name=name, planner='explicit', refusal=gap)
+
+    def _partial_caveat(self, name: str) -> str:
+        """The caveat of a result of a backend that does not support the whole model."""
+        ignored = len(non_boolean_constraints(self.fm_model))
+        if not ignored:
+            return f"partial model: the '{name}' backend does not support all of it"
+        return f"partial model: the '{name}' backend ignored {ignored} constraint(s)"
+
+    def _malformed_caveats(self) -> tuple[str, ...]:
+        problems = self.fm_model.malformations
+        return (f'malformed model: {describe_malformations(problems)}',) if problems else ()
 
     def _level_gap(self, name: str, selectable: bool) -> Optional[str]:
         """Why ``name`` cannot reason over the whole model (its manifest does not support
@@ -276,7 +323,7 @@ class FLAMAFeatureModel:
             advice = " Use backend='z3', or leave the backend unset to let the planner choose"
         return (f"The '{name}' backend supports ({manifest.supported_level}), but this model "
                 f"is ({model_level}): it would ignore the constraints beyond its level.{advice}"
-                ", or pass allow_approximate=True to analyse the part of the model it "
+                ", or pass allow_partial_model=True to analyse the part of the model it "
                 "supports.")
 
     def _z3_supports(self, model_level: LanguageLevel) -> bool:
@@ -287,7 +334,7 @@ class FLAMAFeatureModel:
         return plugin.manifest.supports(model_level)
 
     def _model_for(
-        self, descriptor: OperationDescriptor, route: _Route,
+        self, descriptor: OperationDescriptor, route: _Route, inputs: Dict[str, Any],
     ) -> tuple[VariabilityModel, _Route]:
         """Build the route's target model, lazily transforming (and caching) fm->backend.
 
@@ -300,7 +347,7 @@ class FLAMAFeatureModel:
         if route.refusal is not None:
             raise NoCompatibleBackendError(route.refusal)
         if route.auto:
-            return self._model_via_planner(descriptor, route)
+            return self._model_via_planner(descriptor, route, inputs)
         return self._backend_model(_BACKEND_ALIAS.get(route.name, route.name)), route
 
     def _backend_model(self, extension: str) -> VariabilityModel:
@@ -321,16 +368,19 @@ class FLAMAFeatureModel:
             self._model_language_level = calculate_language_level(self.fm_model)
         return self._model_language_level
 
-    def _approximate_allowed(self, per_call: Optional[bool]) -> bool:
-        """Per-call flag > the model's setting > the FLAMAPY_ALLOW_APPROXIMATE variable."""
+    def _partial_allowed(self, per_call: Optional[bool]) -> bool:
+        """Per-call flag > the model's setting > the FLAMAPY_ALLOW_PARTIAL_MODEL variable."""
         if per_call is not None:
             return per_call
-        if self.allow_approximate is not None:
-            return self.allow_approximate
-        return _env_flag('FLAMAPY_ALLOW_APPROXIMATE')
+        if self.allow_partial_model is not None:
+            return self.allow_partial_model
+        return (_env_flag('FLAMAPY_ALLOW_PARTIAL_MODEL')
+                or _env_flag('FLAMAPY_ALLOW_APPROXIMATE'))  # its deprecated name
 
-    def _plan_operation(self, operation_name: str) -> Plan:
-        """Ask the query planner which backend should run ``operation_name`` on this model.
+    def _plan_operation(self, operation_name: str,
+                        inputs: Optional[Dict[str, Any]] = None) -> Plan:
+        """Ask the query planner which backend should run ``operation_name`` on this model
+        with these inputs.
 
         The backend models this facade has already built count as free for the planner.
         """
@@ -346,6 +396,7 @@ class FLAMAFeatureModel:
             m2m_edges=edges,
             artifact_available=lambda ext: artifact_cache.available_for(model_hash, ext),
             available_models=set(self._backend_models),
+            inputs=inputs,
         )
 
     def plan(self, operation: str) -> Plan:
@@ -364,9 +415,9 @@ class FLAMAFeatureModel:
             raise FlamaException(f"'{operation}' is not a backend-selectable facade operation.")
         return self._plan_operation(operation)
 
-    def _model_via_planner(self, descriptor: OperationDescriptor, route: _Route
-                           ) -> tuple[VariabilityModel, _Route]:
-        chosen = self._plan_operation(descriptor.name)
+    def _model_via_planner(self, descriptor: OperationDescriptor, route: _Route,
+                           inputs: Dict[str, Any]) -> tuple[VariabilityModel, _Route]:
+        chosen = self._plan_operation(descriptor.name, inputs)
         route = dataclasses.replace(route, planner=f'auto: {chosen.rationale}')
         model = self.fm_model
         for _, destination in chosen.transformation_chain:
@@ -375,7 +426,7 @@ class FLAMAFeatureModel:
 
     def _prepare_operation(
         self, descriptor: OperationDescriptor, backend_arg: Optional[str],
-        call_kwargs: Dict[str, Any], allow_approximate: Optional[bool] = None,
+        call_kwargs: Dict[str, Any], allow_partial_model: Optional[bool] = None,
         route: Optional[_Route] = None,
     ) -> tuple[Any, VariabilityModel, _Route]:
         """Resolve the target model and a fully input-wired operation instance.
@@ -384,9 +435,9 @@ class FLAMAFeatureModel:
         thread; otherwise it is decided, and its warning emitted, here.
         """
         if route is None:
-            route = self._route(descriptor, backend_arg, allow_approximate)
+            route = self._route(descriptor, backend_arg, allow_partial_model)
             _warn_level_gap(route)
-        model, route = self._model_for(descriptor, route)
+        model, route = self._model_for(descriptor, route, call_kwargs)
         operation = self.discover_metamodel.get_operation(model, descriptor.operation)
         if descriptor.input_adapter is not None:
             descriptor.input_adapter(operation, self, call_kwargs)
@@ -412,9 +463,11 @@ class FLAMAFeatureModel:
         """
         self.last_result = None
         backend_arg = call_kwargs.pop('backend', None)
-        allow_approximate = call_kwargs.pop('allow_approximate', None)
+        allow_partial_model = _partial_option(
+            call_kwargs.pop('allow_partial_model', None),
+            call_kwargs.pop('allow_approximate', None))
         operation, model, route = self._prepare_operation(
-            descriptor, backend_arg, call_kwargs, allow_approximate)
+            descriptor, backend_arg, call_kwargs, allow_partial_model)
         # The hash is always the source feature model's (memoized there), whichever
         # backend model the operation actually runs on.
         with _backend_lock(model.get_extension()):
@@ -425,7 +478,7 @@ class FLAMAFeatureModel:
         if descriptor.result_adapter is not None:
             envelope = dataclasses.replace(
                 envelope, value=descriptor.result_adapter(envelope.value))
-        envelope = _stamp(envelope, route, model)
+        envelope = _stamp(envelope, route, model, self._malformed_caveats())
         self.last_result = envelope
         return envelope
 
@@ -458,15 +511,17 @@ class FLAMAFeatureModel:
             raise FlamaException(f"'{operation}' is not a facade analysis operation.")
         call_kwargs = dict(kwargs)
         backend_arg = call_kwargs.pop('backend', None)
-        allow_approximate = call_kwargs.pop('allow_approximate', None)
+        allow_partial_model = _partial_option(
+            call_kwargs.pop('allow_partial_model', None),
+            call_kwargs.pop('allow_approximate', None))
         # Decided (and warned about) on the caller's thread: the route belongs to this job
         # alone, and a warning raised from the worker would point into the thread pool.
-        route = self._route(descriptor, backend_arg, allow_approximate)
+        route = self._route(descriptor, backend_arg, allow_partial_model)
         _warn_level_gap(route)
 
         def task(interrupt_event: threading.Event) -> OperationResult[Any]:
             prepared, model, job_route = self._prepare_operation(
-                descriptor, backend_arg, call_kwargs, allow_approximate, route)
+                descriptor, backend_arg, call_kwargs, allow_partial_model, route)
             if interrupt_event.is_set():
                 # The deadline expired (or cancel() was called) during preparation: the
                 # caller has already given up, so don't start the operation at all.
@@ -482,7 +537,7 @@ class FLAMAFeatureModel:
                     prepared, model,
                     operation_name=descriptor.name, plugin=self._plugin_name_for(model),
                     model_hash=self.fm_model.canonical_hash())
-            return _stamp(envelope, job_route, model)
+            return _stamp(envelope, job_route, model, self._malformed_caveats())
 
         return default_engine().submit_call(task, result_adapter=descriptor.result_adapter)
 
@@ -534,7 +589,7 @@ def _run_producer(
 
 _SELECTABLE_NOTE = (
     '\n\n``backend`` pins the plugin that runs the operation; left unset (or ``"auto"``) the '
-    'query planner chooses among the exact implementations. With ``allow_approximate``, a pinned '
+    'query planner chooses among the exact implementations. With ``allow_partial_model``, a pinned '
     "backend that does not support the model's language level analyses the part it supports "
     'instead of raising.')
 
@@ -558,16 +613,19 @@ def _make_operation_method(descriptor: OperationDescriptor) -> Any:
         parameters.append(inspect.Parameter(
             'backend', inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None,
             annotation=Optional[str]))
-        # Only meaningful under backend='auto': let the planner pick approximate backends.
+        # Only meaningful with a named backend: let it ignore what it does not support.
         parameters.append(inspect.Parameter(
-            'allow_approximate', inspect.Parameter.KEYWORD_ONLY, default=None,
+            'allow_partial_model', inspect.Parameter.KEYWORD_ONLY, default=None,
             annotation=Optional[bool]))
     signature = inspect.Signature(parameters)
 
     def method(*args: Any, **kwargs: Any) -> Any:
+        # The 2.9 name of allow_partial_model works, but is not part of the signature.
+        old_name = ({'allow_approximate': kwargs.pop('allow_approximate')}
+                    if descriptor.selectable_backend and 'allow_approximate' in kwargs else {})
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        call_kwargs = dict(bound.arguments)
+        call_kwargs = {**bound.arguments, **old_name}
         if producer:
             return _run_producer(descriptor, call_kwargs)
         instance = call_kwargs.pop('self')

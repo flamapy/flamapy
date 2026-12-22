@@ -122,7 +122,7 @@ def test_run_async_marks_a_result_beyond_the_backend_level_inexact(tmp_path, bac
     fm = _arithmetic_model(tmp_path)
     # The warning comes from the run_async call itself, on the caller's thread and line.
     with pytest.warns(UserWarning, match='the result is not exact') as record:
-        job = fm.run_async('satisfiable', backend=backend, allow_approximate=True)
+        job = fm.run_async('satisfiable', backend=backend, allow_partial_model=True)
     assert record[0].filename == __file__
     envelope = job.envelope(timeout=30)
     assert envelope.exact is False and envelope.planner == 'explicit'
@@ -152,14 +152,14 @@ def test_run_async_envelope_matches_the_sync_provenance(tmp_path):
 
 def test_concurrent_jobs_do_not_share_their_provenance(tmp_path):
     # Many jobs on ONE facade, alternating a backend that ignores the arithmetic constraint
-    # (inexact, accepted with allow_approximate) with one that does not: each envelope must
+    # (inexact, accepted with allow_partial_model) with one that does not: each envelope must
     # carry its own verdict.
     fm = _arithmetic_model(tmp_path)
     backends = ['sat', 'z3', 'bdd', 'auto'] * 6
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', UserWarning)
         jobs = [(backend, fm.run_async('satisfiable', backend=backend,
-                                       allow_approximate=backend in ('sat', 'bdd')))
+                                       allow_partial_model=backend in ('sat', 'bdd')))
                 for backend in backends]
     for backend, job in jobs:
         envelope = job.envelope(timeout=60)
