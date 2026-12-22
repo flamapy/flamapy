@@ -153,9 +153,8 @@ class FLAMAFeatureModel:
         ``backend`` optionally pins a workspace-wide backend ("sat", "bdd" or "z3", plus
         "sharpsat"/"sdd"/"dnnf" when the corresponding optional flamapy extra is installed)
         for every operation that supports more than one. When left as ``None`` (and
-        ``FLAMAPY_BACKEND`` is unset) the query planner chooses the backend per operation;
-        its bonus for each operation's historical default backend keeps plain Boolean models
-        on the 2.x backends. A per-call ``backend=`` overrides both.
+        ``FLAMAPY_BACKEND`` is unset) the query planner chooses the backend per operation,
+        the one with the lowest estimated time on the model. A per-call ``backend=`` overrides both.
 
         ``allow_approximate`` lets the planner choose approximate implementations (e.g.
         sharpsat's ApproxMC counting, or the structural core features that ignore

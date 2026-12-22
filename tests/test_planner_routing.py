@@ -1,7 +1,7 @@
 """The query planner routes backend-selectable operations by default (since 3.0).
 
-Its bonus for each operation's historical default backend keeps plain Boolean models on the 2.x
-backends; typed models go to a backend that supports them; a pinned backend always wins, and is
+It takes the lowest estimated time, which on small Boolean models is SAT for the queries and BDD
+for counting; typed models go to a backend that supports them; a pinned backend always wins, and is
 refused when it cannot represent the model (unless approximate results are allowed).
 """
 import pytest
@@ -19,6 +19,10 @@ try:
 except ImportError:
     _SHARPSAT_AVAILABLE = False
 
+# The exact counters: which one is cheapest on a small model depends on the installed plugins
+# (flamapy-sdd is optional) and on the BDD engine.
+COUNTERS = {'bdd', 'sdd', 'pysat'}
+
 requires_sharpsat = pytest.mark.skipif(
     not _SHARPSAT_AVAILABLE, reason="flamapy-sharpsat is not installed"
 )
@@ -27,22 +31,39 @@ VALID_MODEL = './resources/models/simple/valid_model.uvl'
 TYPED_MODEL = './resources/models/simple/typed_attributes.uvl'
 
 
-def test_the_planner_keeps_the_2x_backends_on_boolean_models():
+def test_small_boolean_models_use_sat_for_queries_and_a_compiler_for_counting():
     fm = FLAMAFeatureModel(VALID_MODEL)
     assert fm.satisfiable().value is True
     assert fm.last_result.backend == 'pysat'
     assert fm.last_result.planner.startswith('auto:')
     assert fm.configurations_number().value == 816
-    assert fm.last_result.backend == 'bdd'
+    assert fm.last_result.backend in COUNTERS
+
+
+def test_the_default_install_counts_with_bdd(monkeypatch):
+    # Without the optional plugins and with pure-Python dd or CUDD, BDD is the cheapest counter.
+    from flamapy.core.planner import plan
+    from flamapy.core.plugins import Plugins
+    from flamapy.metamodels import bdd_metamodel
+
+    fm = FLAMAFeatureModel(VALID_MODEL)
+    default = Plugins([plugin for plugin in fm.discover_metamodel.plugins
+                       if plugin.manifest.extension in ('fm', 'pysat', 'bdd', 'z3')])
+    for engine in ('python', 'cudd'):
+        monkeypatch.setattr(bdd_metamodel, 'MANIFEST', bdd_metamodel.build_manifest(engine, engine))
+        chosen = plan('configurations_number', source_extension='fm',
+                      model_level=fm._language_level(), n_features=20, plugins=default,
+                      m2m_edges=[('fm', 'pysat'), ('fm', 'bdd'), ('fm', 'z3')])
+        assert chosen.target_extension == 'bdd'
 
 
 def test_auto_is_an_alias_for_the_default():
     default = FLAMAFeatureModel(VALID_MODEL).configurations_number()
     auto = FLAMAFeatureModel(VALID_MODEL, backend='auto').configurations_number()
     per_call = FLAMAFeatureModel(VALID_MODEL).configurations_number(backend='auto')
-    assert default.backend == auto.backend == per_call.backend == 'bdd'
-    # (the rationale itself changes once the first call has cached the compiled BDD)
-    assert all(r.planner.startswith('auto: bdd') for r in (default, auto, per_call))
+    assert default.backend == auto.backend == per_call.backend
+    # (the rationale itself changes once the first call has cached the compiled model)
+    assert all(r.planner.startswith(f'auto: {r.backend}') for r in (default, auto, per_call))
 
 
 def test_typed_models_are_routed_to_z3():
@@ -77,10 +98,10 @@ def test_fixed_backend_operations_are_not_planned():
 def test_plan_helper_reports_choice_and_alternatives():
     fm = FLAMAFeatureModel(VALID_MODEL)
     chosen = fm._plan_operation('configurations_number')
-    assert chosen.target_extension == 'bdd'
-    assert chosen.transformation_chain == (('fm', 'bdd'),)
-    assert 'historical default backend' in chosen.rationale
-    assert 'pysat' in chosen.alternatives
+    assert chosen.target_extension in COUNTERS
+    assert chosen.transformation_chain == (('fm', chosen.target_extension),)
+    assert 'estimated' in chosen.rationale
+    assert COUNTERS & set(chosen.alternatives)
 
 # --- routing on the declared language levels, exactness and the models already built --------
 
@@ -96,7 +117,7 @@ def test_group_cardinalities_are_routed_like_boolean_models():
     fm = FLAMAFeatureModel(GROUP_CARDINALITY_MODEL)
     assert 'GROUP_CARDINALITY' in _language_level(fm)
     assert fm.satisfiable().value is True and fm.last_result.backend == 'pysat'
-    assert fm.configurations_number().value == 16 and fm.last_result.backend == 'bdd'
+    assert fm.configurations_number().value == 16 and fm.last_result.backend in COUNTERS
     assert fm.dead_features().value == [] and fm.last_result.backend == 'pysat'
 
 
@@ -122,7 +143,7 @@ def test_structural_core_features_only_with_allow_approximate():
 def test_approximate_counting_needs_permission():
     fm = FLAMAFeatureModel(VALID_MODEL)
     fm.configurations_number()
-    assert fm.last_result.backend == 'bdd'
+    assert fm.last_result.backend in COUNTERS
     chosen = fm._plan_operation('configurations_number', allow_approximate=True)
     assert 'sharpsat' in chosen.alternatives  # a candidate now, still not the cheapest
 
@@ -130,17 +151,19 @@ def test_approximate_counting_needs_permission():
 def test_models_already_built_cost_nothing_to_the_planner():
     fm = FLAMAFeatureModel(VALID_MODEL)
     before = fm._plan_operation('configurations_number')
-    fm.configurations_number()  # builds the BDD
+    fm.configurations_number()  # builds the backend model
     after = fm._plan_operation('configurations_number')
-    assert 'bdd model already built' in after.rationale
+    assert f'{before.target_extension} model already built' in after.rationale
     assert after.estimated_cost < before.estimated_cost
 
 
 def test_plan_is_public_and_only_for_selectable_operations():
     fm = FLAMAFeatureModel(VALID_MODEL)
     chosen = fm.plan('configurations_number')
-    assert chosen.target_extension == 'bdd'
-    assert fm.plan('core_features', allow_approximate=True).plugin_name == 'pysat'
+    assert chosen.target_extension in COUNTERS
+    # The structural core features cost less than building the SAT model.
+    assert fm.plan('core_features', allow_approximate=True).plugin_name == 'fm'
+    assert fm.plan('core_features').plugin_name != 'fm'
     with pytest.raises(FlamaException):
         fm.plan('explain_void_model')  # fixed backend: nothing to plan
 
