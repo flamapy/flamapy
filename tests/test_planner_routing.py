@@ -118,7 +118,8 @@ def test_group_cardinalities_are_routed_like_boolean_models():
     assert 'GROUP_CARDINALITY' in _language_level(fm)
     assert fm.satisfiable().value is True and fm.last_result.backend == 'pysat'
     assert fm.configurations_number().value == 16 and fm.last_result.backend in COUNTERS
-    assert fm.dead_features().value == [] and fm.last_result.backend == 'pysat'
+    # The BDD that the count may have built is free now: with CUDD it can be the cheapest.
+    assert fm.dead_features().value == [] and fm.last_result.backend in ('pysat', 'bdd')
 
 
 def test_typed_models_with_strings_go_to_z3_and_never_to_the_structural_core():
