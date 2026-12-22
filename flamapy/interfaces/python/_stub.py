@@ -22,6 +22,8 @@ from flamapy.core.planner import Plan
 from flamapy.metamodels.configuration_metamodel.models import Configuration
 from flamapy.metamodels.fm_metamodel.models import FeatureModel
 
+LIMIT_PARAMETERS: Tuple[str, ...]
+
 
 class Backend(str, Enum):
     SAT = ...
@@ -71,6 +73,11 @@ def _method_signature(descriptor: OperationDescriptor) -> str:
         params.append('backend: Optional[str] = ...')
         params.append('*')
         params.append('allow_partial_model: Optional[bool] = ...')
+    if descriptor.kind == 'operation':
+        if not descriptor.selectable_backend:
+            params.append('*')
+        params.append('timeout: Optional[float] = ...')
+        params.append('memory_limit_mb: Optional[float] = ...')
     return ', '.join(params)
 
 

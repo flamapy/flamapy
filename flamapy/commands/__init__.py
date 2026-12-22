@@ -10,8 +10,8 @@ from shutil import copytree
 from typing import Any, List, Tuple, Optional, Union, get_args, get_origin
 from types import FunctionType
 
-from flamapy.core.exceptions import FlamaException
-from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
+from flamapy.core.exceptions import FlamaException, OperationTimeout
+from flamapy.interfaces.python.flamapy_feature_model import LIMIT_PARAMETERS, FLAMAFeatureModel
 
 # List to store registered commands and their arguments
 MANUAL_COMMANDS: List[Tuple[str, str, FunctionType, Tuple[Any, ...]]] = []
@@ -62,8 +62,9 @@ def extract_commands(
             continue
         docstring: Optional[str] = method.__doc__
         signature = inspect.signature(method)
-        # Exclude 'self' from parameters
-        parameters = list(signature.parameters.values())[1:]  # Skip 'self'
+        # Without 'self', and without the limits: their options are added to every command
+        parameters = [param for param in list(signature.parameters.values())[1:]
+                      if param.name not in LIMIT_PARAMETERS]
         descriptor = getattr(method, "_facade_descriptor", None)
         commands.append((name, docstring or "", method, parameters, descriptor))
     return commands
@@ -221,7 +222,10 @@ def setup_dynamic_commands(subparsers, dynamic_commands):  # type: ignore
             help="Also print the result's provenance (plugin, backend, exact, wall time)")
         subparser.add_argument(
             "--timeout", type=float, default=None, metavar="SECONDS",
-            help="Abort if the operation exceeds this wall-clock time (exit code 124)")
+            help="Stop the operation after this wall-clock time (exit code 124)")
+        subparser.add_argument(
+            "--memory_limit_mb", type=float, default=None, metavar="MB",
+            help="Stop the operation when it uses more memory than this")
         subparser.set_defaults(func=method, method_name=name, parameters=parameters)
 
 
@@ -234,23 +238,6 @@ def setup_manual_commands(subparsers, manual_commands):  # type: ignore
         if any(arg[0] == "model_path" for arg in args):
             _add_malformed_option(subparser)
         subparser.set_defaults(func=func)
-
-
-def _run_with_timeout(cls_instance, method_name, command_args, timeout):  # type: ignore
-    """Run the operation asynchronously and enforce the wall-clock deadline (exit 124)."""
-    from flamapy.core.exceptions import OperationTimeout  # noqa: PLC0415
-
-    try:
-        job = cls_instance.run_async(method_name, **command_args)
-        result = job.result(timeout=timeout)
-    except OperationTimeout as error:
-        print(f"Timeout: {error}", file=sys.stderr)
-        sys.exit(124)
-    except FlamaException as error:
-        print(f"Error: {error}", file=sys.stderr)
-        sys.exit(1)
-    cls_instance.last_result = job.envelope()
-    return result
 
 
 def _print_provenance(envelope) -> None:  # type: ignore
@@ -273,10 +260,9 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
     command_args = {k: v for k, v in vars(args).items() if k in method_parameters}
     descriptor = getattr(
         getattr(type(cls_instance), args.method_name), "_facade_descriptor", None)
-    timeout = getattr(args, "timeout", None)
-    if timeout is not None:
-        result = _run_with_timeout(cls_instance, args.method_name, command_args, timeout)
-    elif (getattr(descriptor, "streaming", False)
+    limits = {name: getattr(args, name) for name in LIMIT_PARAMETERS
+              if getattr(args, name) is not None}
+    if (not limits and getattr(descriptor, "streaming", False)
             and args.method_name == "configurations"
             and command_args.get("backend") == "sat"):
         # Explicitly-chosen streaming backend: print each configuration as the
@@ -287,7 +273,7 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
     else:
         method = getattr(cls_instance, args.method_name)
         # Facade methods return the OperationResult envelope; the CLI prints the value.
-        result = method(**command_args).value
+        result = method(**command_args, **limits).value
     if result is not None:
         print(result)
     if getattr(args, "verbose", False) and cls_instance.last_result is not None:
@@ -303,6 +289,9 @@ def execute_command(args: argparse.Namespace) -> None:
             result = func(args)
             if result is not None:
                 print(result)
+    except OperationTimeout as error:
+        print(f"Timeout: {error}", file=sys.stderr)
+        sys.exit(124)
     except FlamaException as flama_error:
         # Reading a model and operations raise instead of returning None (since 3.0).
         print(f"Error: {flama_error}", file=sys.stderr)

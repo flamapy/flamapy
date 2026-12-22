@@ -12,6 +12,7 @@ Since 3.0 every operation method returns an :class:`OperationResult` envelope (t
 ``.value``, or ``.unwrap()``) and a failing operation raises its :class:`FlamaException`. Calls
 to a backend-selectable operation that name no backend are routed by the query planner.
 """
+import contextlib
 import inspect
 import os
 import threading
@@ -23,12 +24,14 @@ import warnings
 
 from flamapy.core.discover import DiscoverMetamodels
 from flamapy.core.exceptions import (
+    BackendBusy,
     FlamaException,
     NoCompatibleBackendError,
     OperationTimeout,
     PluginNotFound,
 )
 from flamapy.core.execution import Interruptible, Job, default_engine, run_and_wrap
+from flamapy.core.isolation import IsolatedCall, shares_memory
 from flamapy.core.models import VariabilityModel
 from flamapy.core.models.language_level import LanguageLevel
 from flamapy.core.operations import (
@@ -85,6 +88,58 @@ def _backend_lock(extension: str) -> threading.RLock:
     with _BACKEND_LOCKS_GUARD:
         return _BACKEND_LOCKS.setdefault(extension, threading.RLock())
 
+
+# The backends whose lock is held by a job that nobody waits for any more, by extension.
+_ABANDONED: Dict[str, threading.Event] = {}
+# An abandoned job that can be interrupted ends within this time; the others may take hours.
+_ABANDONED_GRACE_SECONDS = 1.0
+_LOCK_POLL_SECONDS = 0.05
+
+
+@contextlib.contextmanager
+def _using_backend(extension: str,
+                   interrupt_event: Optional[threading.Event] = None) -> Iterator[None]:
+    """Hold the lock of a backend, for a job that ``interrupt_event`` cancels if it has one.
+
+    Waits for the calls that are using the backend, but not for an abandoned job: that raises
+    BackendBusy."""
+    lock = _backend_lock(extension)
+    waited = 0.0
+    while not lock.acquire(timeout=_LOCK_POLL_SECONDS):
+        holder = _ABANDONED.get(extension)
+        waited = waited + _LOCK_POLL_SECONDS if holder is not None and holder.is_set() else 0.0
+        if waited > _ABANDONED_GRACE_SECONDS:
+            raise BackendBusy(
+                f"The {extension} backend is still in use by a job that was cancelled or timed "
+                "out, and it cannot be interrupted. Use another backend, or give the jobs a "
+                "timeout= so that they run in a process that can be stopped.")
+    outer = _ABANDONED.get(extension)
+    try:
+        if interrupt_event is not None:
+            _ABANDONED[extension] = interrupt_event
+        yield
+    finally:
+        if outer is not None:
+            _ABANDONED[extension] = outer
+        else:
+            _ABANDONED.pop(extension, None)
+        lock.release()
+
+
+def _forget_locks() -> None:
+    """In a forked child: the threads that held the locks are not in it."""
+    global _BACKEND_LOCKS_GUARD  # noqa: PLW0603  pylint: disable=global-statement
+    _BACKEND_LOCKS_GUARD = threading.Lock()
+    _BACKEND_LOCKS.clear()
+    _ABANDONED.clear()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_forget_locks)
+
+# The keyword arguments that every operation takes and that are not about the analysis.
+LIMIT_PARAMETERS = ('timeout', 'memory_limit_mb')
+
 _TRUE_VALUES = ('1', 'true', 'yes', 'on')
 
 
@@ -137,6 +192,8 @@ class _Route:
     # Set when an explicitly requested backend does not support the model's language level:
     # the reason the call raises NoCompatibleBackendError when it is prepared.
     refusal: Optional[str] = None
+    # Of a run_async job: set when nobody waits for it any more.
+    interrupt_event: Optional[threading.Event] = None
 
 
 def _stamp(envelope: OperationResult[Any], route: _Route, model: VariabilityModel,
@@ -161,6 +218,14 @@ def _check_inputs(descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]) 
     for input_spec in descriptor.inputs:
         if input_spec.required or input_spec.name in call_kwargs:
             input_spec.check(call_kwargs.get(input_spec.name))
+
+
+def _run_in_child(facade: 'FLAMAFeatureModel', backend_models: Dict[str, VariabilityModel],
+                  operation: str, call_kwargs: Dict[str, Any]) -> OperationResult[Any]:
+    """What the process of a call with limits runs."""
+    facade._backend_models = backend_models  # pylint: disable=protected-access
+    descriptor = getattr(type(facade), operation)._facade_descriptor
+    return facade._run_here(descriptor, call_kwargs)  # pylint: disable=protected-access
 
 
 class FLAMAFeatureModel:
@@ -346,16 +411,19 @@ class FLAMAFeatureModel:
             raise NoCompatibleBackendError(route.refusal)
         if route.auto:
             return self._model_via_planner(descriptor, route, inputs)
-        return self._backend_model(_BACKEND_ALIAS.get(route.name, route.name)), route
+        return self._backend_model(
+            _BACKEND_ALIAS.get(route.name, route.name), route.interrupt_event), route
 
-    def _backend_model(self, extension: str) -> VariabilityModel:
+    def _backend_model(self, extension: str,
+                       interrupt_event: Optional[threading.Event] = None) -> VariabilityModel:
         if extension == self.fm_model.get_extension():
             return self.fm_model
-        return self._transformed(self.fm_model, extension)
+        return self._transformed(self.fm_model, extension, interrupt_event)
 
-    def _transformed(self, source: VariabilityModel, extension: str) -> VariabilityModel:
+    def _transformed(self, source: VariabilityModel, extension: str,
+                     interrupt_event: Optional[threading.Event] = None) -> VariabilityModel:
         """The cached ``extension`` model, built from ``source`` once even under concurrency."""
-        with _backend_lock(extension):
+        with _using_backend(extension, interrupt_event):
             if extension not in self._backend_models:
                 self._backend_models[extension] = (
                     self.discover_metamodel.use_transformation_m2m(source, extension))
@@ -411,7 +479,7 @@ class FLAMAFeatureModel:
         route = dataclasses.replace(route, planner=f'auto: {chosen.rationale}')
         model = self.fm_model
         for _, destination in chosen.transformation_chain:
-            model = self._transformed(model, destination)
+            model = self._transformed(model, destination, route.interrupt_event)
         return model, route
 
     def _prepare_operation(
@@ -453,6 +521,50 @@ class FLAMAFeatureModel:
         """
         self.last_result = None
         _check_inputs(descriptor, call_kwargs)
+        limits = {name: call_kwargs.pop(name, None) for name in LIMIT_PARAMETERS}
+        if any(limit is not None for limit in limits.values()):
+            envelope = self._run_isolated(descriptor, call_kwargs, limits)
+        else:
+            envelope = self._run_here(descriptor, call_kwargs)
+        self.last_result = envelope
+        return envelope
+
+    def _run_isolated(self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any],
+                      limits: Dict[str, Any], cancel_event: Optional[threading.Event] = None,
+                      warn: bool = True) -> OperationResult[Any]:
+        """Run the operation, with the choice and the construction of its backend model, in a
+        process that is stopped at the limits.
+
+        The child starts with the backend models of this object, except those that another
+        thread is using now; those it builds are lost with it."""
+        held = [lock for lock in map(_backend_lock, list(self._backend_models))
+                if lock.acquire(blocking=False)]
+        free = {extension: model for extension, model in list(self._backend_models.items())
+                if _backend_lock(extension) in held and shares_memory()}
+        try:
+            call = IsolatedCall(_run_in_child, self, free, descriptor.name, call_kwargs,
+                                label=f"'{descriptor.name}'", **limits)
+        finally:
+            for lock in held:
+                lock.release()
+        envelope: OperationResult[Any] = call.result(cancel_event)
+        if warn:
+            for message, category in call.warnings:
+                warnings.warn(message, category, stacklevel=_caller_stacklevel())
+        return envelope
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Without what cannot leave the process: the plugins and the solver models."""
+        return {**self.__dict__, 'discover_metamodel': None, '_backend_models': {},
+                'last_result': None}
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self.discover_metamodel = DiscoverMetamodels()
+
+    def _run_here(
+        self, descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]
+    ) -> OperationResult[Any]:
         backend_arg = call_kwargs.pop('backend', None)
         allow_partial_model = _partial_option(
             call_kwargs.pop('allow_partial_model', None),
@@ -461,7 +573,7 @@ class FLAMAFeatureModel:
             descriptor, backend_arg, call_kwargs, allow_partial_model)
         # The hash is always the source feature model's (memoized there), whichever
         # backend model the operation actually runs on.
-        with _backend_lock(model.get_extension()):
+        with _using_backend(model.get_extension()):
             envelope = run_and_wrap(
                 operation, model,
                 operation_name=descriptor.name, plugin=self._plugin_name_for(model),
@@ -469,9 +581,7 @@ class FLAMAFeatureModel:
         if descriptor.result_adapter is not None:
             envelope = dataclasses.replace(
                 envelope, value=descriptor.result_adapter(envelope.value))
-        envelope = _stamp(envelope, route, model, self._malformed_caveats())
-        self.last_result = envelope
-        return envelope
+        return _stamp(envelope, route, model, self._malformed_caveats())
 
     def _plugin_name_for(self, model: VariabilityModel) -> Optional[str]:
         try:
@@ -495,6 +605,11 @@ class FLAMAFeatureModel:
         ``job.result()``. The envelope (``job.envelope()``) is the one the synchronous method
         returns; the warning about a fixed backend that ignores part of the model is emitted
         here, by the call itself.
+
+        A job runs in a thread, so one that is inside solver code goes on after it is
+        cancelled, and until it ends the other calls to its backend raise ``BackendBusy``. With
+        ``timeout=`` or ``memory_limit_mb=`` here it runs in a process, which is stopped at the
+        limit and also by ``job.cancel()`` and an expired ``job.result(timeout=...)``.
         """
         method = getattr(type(self), operation, None)
         descriptor = getattr(method, '_facade_descriptor', None)
@@ -508,12 +623,20 @@ class FLAMAFeatureModel:
             call_kwargs.pop('allow_approximate', None))
         # Decided (and warned about) on the caller's thread: the route belongs to this job
         # alone, and a warning raised from the worker would point into the thread pool.
+        limits = {name: call_kwargs.pop(name, None) for name in LIMIT_PARAMETERS}
         route = self._route(descriptor, backend_arg, allow_partial_model)
         _warn_level_gap(route)
 
+        if any(limit is not None for limit in limits.values()):
+            limited = {**call_kwargs, 'backend': backend_arg,
+                       'allow_partial_model': allow_partial_model}
+            return default_engine().submit_call(lambda interrupt_event: self._run_isolated(
+                descriptor, limited, limits, interrupt_event, warn=False))
+
         def task(interrupt_event: threading.Event) -> OperationResult[Any]:
             prepared, model, job_route = self._prepare_operation(
-                descriptor, backend_arg, call_kwargs, allow_partial_model, route)
+                descriptor, backend_arg, call_kwargs, allow_partial_model,
+                dataclasses.replace(route, interrupt_event=interrupt_event))
             if interrupt_event.is_set():
                 # The deadline expired (or cancel() was called) during preparation: the
                 # caller has already given up, so don't start the operation at all.
@@ -521,7 +644,7 @@ class FLAMAFeatureModel:
                     f"'{descriptor.name}' was cancelled before execution started.")
             if isinstance(prepared, Interruptible):
                 prepared.set_interrupt_event(interrupt_event)
-            with _backend_lock(model.get_extension()):
+            with _using_backend(model.get_extension(), interrupt_event):
                 if interrupt_event.is_set():  # gave up while waiting for the backend
                     raise OperationTimeout(
                         f"'{descriptor.name}' was cancelled before execution started.")
@@ -544,7 +667,7 @@ class FLAMAFeatureModel:
         operation, model, _ = self._prepare_operation(descriptor, backend or 'sat', {})
         if isinstance(operation, StreamingOperation):
             return operation.iter_execute(model)
-        with _backend_lock(model.get_extension()):
+        with _using_backend(model.get_extension()):
             operation.execute(model)
         return iter(operation.get_result())
 
@@ -587,6 +710,12 @@ _SELECTABLE_NOTE = (
     'instead of raising.')
 
 
+_LIMITS_NOTE = (
+    '\n\nWith ``timeout`` (seconds) or ``memory_limit_mb`` the operation, with the construction '
+    'of its backend model, runs in a separate process that is stopped at the limit, which raises '
+    '``OperationTimeout`` or ``MemoryLimitExceeded``.')
+
+
 def _make_operation_method(descriptor: OperationDescriptor) -> Any:
     """Build a real callable from a descriptor.
 
@@ -610,6 +739,11 @@ def _make_operation_method(descriptor: OperationDescriptor) -> Any:
         parameters.append(inspect.Parameter(
             'allow_partial_model', inspect.Parameter.KEYWORD_ONLY, default=None,
             annotation=Optional[bool]))
+    if descriptor.kind == 'operation':
+        parameters.extend(
+            inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None,
+                              annotation=Optional[float])
+            for name in LIMIT_PARAMETERS)
     signature = inspect.Signature(parameters)
 
     def method(*args: Any, **kwargs: Any) -> Any:
@@ -626,7 +760,9 @@ def _make_operation_method(descriptor: OperationDescriptor) -> Any:
 
     method.__name__ = descriptor.name
     method.__qualname__ = f'{FLAMAFeatureModel.__name__}.{descriptor.name}'
-    method.__doc__ = descriptor.doc + (_SELECTABLE_NOTE if descriptor.selectable_backend else '')
+    method.__doc__ = (
+        descriptor.doc + (_SELECTABLE_NOTE if descriptor.selectable_backend else '')
+        + (_LIMITS_NOTE if descriptor.kind == 'operation' else ''))
     method.__signature__ = signature  # type: ignore[attr-defined]
     # Let the CLI/REST/tests tell analysis ops from producers/transformers without re-discovering.
     setattr(method, '_facade_kind', descriptor.kind)

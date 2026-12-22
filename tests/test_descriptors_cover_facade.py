@@ -8,7 +8,7 @@ the facade is later made descriptor-driven (phase 3) this test keeps the two in 
 import inspect
 
 from flamapy.core.discover import DiscoverMetamodels
-from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
+from flamapy.interfaces.python.flamapy_feature_model import LIMIT_PARAMETERS, FLAMAFeatureModel
 
 # name -> (default_backend, (input names in order)). Captured from today's facade.
 EXPECTED = {
@@ -114,14 +114,17 @@ def test_selectable_flag_matches():
 
 def test_generated_method_signatures_match_descriptors():
     # The descriptor-generated facade methods must expose exactly
-    # (self, *inputs[, backend, *, allow_partial_model]).
+    # (self, *inputs[, backend], *[, allow_partial_model], timeout, memory_limit_mb).
     for name, (_, input_names) in EXPECTED.items():
         signature = inspect.signature(getattr(FLAMAFeatureModel, name))
         params = [p for p in signature.parameters if p != 'self']
-        expected = list(input_names) + (['backend', 'allow_partial_model'] if name in SELECTABLE else [])
+        keyword_only = ['allow_partial_model'] if name in SELECTABLE else []
+        if getattr(FLAMAFeatureModel, name)._facade_kind == 'operation':
+            keyword_only += LIMIT_PARAMETERS
+        expected = [*input_names, *(['backend'] if name in SELECTABLE else []), *keyword_only]
         assert params == expected, {'op': name, 'actual': params, 'expected': expected}
-        if name in SELECTABLE:
-            assert signature.parameters['allow_partial_model'].kind is inspect.Parameter.KEYWORD_ONLY
+        assert all(signature.parameters[param].kind is inspect.Parameter.KEYWORD_ONLY
+                   for param in keyword_only)
 
 
 def test_every_descriptor_has_doc_and_returns():
