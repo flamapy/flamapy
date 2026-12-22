@@ -307,16 +307,9 @@ def execute_command(args: argparse.Namespace) -> None:
         # Reading a model and operations raise instead of returning None (since 3.0).
         print(f"Error: {flama_error}", file=sys.stderr)
         sys.exit(1)
-    except FileNotFoundError as fnf_error:
-        print(f"File not found error: {fnf_error}")
-    except TypeError as type_error:
-        print(f"Type error: {type_error}")
-    except ValueError as value_error:
-        print(f"Value error: {value_error}")
-    except KeyError as key_error:
-        print(f"Key error: {key_error}")
-    except AttributeError as attr_error:
-        print(f"Attribute error: {attr_error}")
+    except (OSError, TypeError, ValueError, KeyError, AttributeError) as error:
+        print(f"Error: {type(error).__name__}: {error}", file=sys.stderr)
+        sys.exit(1)
 
 
 def _print_section(title: str, rows: List[Tuple[str, str]], column: int, width: int) -> None:

@@ -156,6 +156,13 @@ def _warn_level_gap(route: _Route) -> None:
         warnings.warn(route.level_gap, UserWarning, stacklevel=_caller_stacklevel())
 
 
+def _check_inputs(descriptor: OperationDescriptor, call_kwargs: Dict[str, Any]) -> None:
+    """Raise InvalidInput here, naming the input, and not inside the solver."""
+    for input_spec in descriptor.inputs:
+        if input_spec.required or input_spec.name in call_kwargs:
+            input_spec.check(call_kwargs.get(input_spec.name))
+
+
 class FLAMAFeatureModel:
     """A feature model together with the analysis operations discovered from the installed plugins.
 
@@ -445,6 +452,7 @@ class FLAMAFeatureModel:
         operation propagates to the caller.
         """
         self.last_result = None
+        _check_inputs(descriptor, call_kwargs)
         backend_arg = call_kwargs.pop('backend', None)
         allow_partial_model = _partial_option(
             call_kwargs.pop('allow_partial_model', None),
@@ -493,6 +501,7 @@ class FLAMAFeatureModel:
         if descriptor is None or getattr(method, '_facade_kind', None) != 'operation':
             raise FlamaException(f"'{operation}' is not a facade analysis operation.")
         call_kwargs = dict(kwargs)
+        _check_inputs(descriptor, call_kwargs)
         backend_arg = call_kwargs.pop('backend', None)
         allow_partial_model = _partial_option(
             call_kwargs.pop('allow_partial_model', None),
@@ -558,6 +567,7 @@ def _run_producer(
         (op for op in _DISCOVERY.get_operations() if op.__name__ == descriptor.operation), None)
     if operation_class is None:
         raise FlamaException(f"Operation '{descriptor.operation}' was not discovered")
+    _check_inputs(descriptor, call_kwargs)
     operation = operation_class()
     for input_spec in descriptor.inputs:
         value = call_kwargs.get(input_spec.name)
