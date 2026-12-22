@@ -21,7 +21,6 @@ from typing import Any, Dict, Iterator, Optional, Union
 import dataclasses
 import warnings
 
-from flamapy.core import cache as artifact_cache
 from flamapy.core.discover import DiscoverMetamodels
 from flamapy.core.exceptions import (
     FlamaException,
@@ -37,7 +36,7 @@ from flamapy.core.operations import (
     OperationResult,
     StreamingOperation,
 )
-from flamapy.core.planner import Plan, plan as plan_backend
+from flamapy.core.planner import Plan
 from flamapy.metamodels.configuration_metamodel.models import Configuration
 from flamapy.metamodels.fm_metamodel.models import (
     FeatureModel,
@@ -45,12 +44,8 @@ from flamapy.metamodels.fm_metamodel.models import (
     find_malformations,
     malformed_model_error,
 )
-from flamapy.metamodels.fm_metamodel.transformations import FlatFM
 from flamapy.metamodels.fm_metamodel.transformations.constraint_support import (
     non_boolean_constraints,
-)
-from flamapy.metamodels.fm_metamodel.operations.fm_language_level import (
-    calculate_language_level,
 )
 
 class Backend(str, Enum):
@@ -229,11 +224,7 @@ class FLAMAFeatureModel:
 
     def _read(self, model_path: str, allow_malformed_model: bool) -> FeatureModel:
         model = self.discover_metamodel.use_transformation_t2m(
-            model_path, "fm", allow_malformed_model=allow_malformed_model)
-        if getattr(model, 'imports', None):
-            # The analyses work on one tree: without this the imported models would count
-            # as leaf features, and their features and constraints would be ignored.
-            model = FlatFM(model).transform()
+            model_path, "fm", allow_malformed_model=allow_malformed_model).resolve_imports()
         # The UVL reader checks the model itself, and knows the lines of the problems.
         problems = model.malformations
         if problems is None:
@@ -365,7 +356,7 @@ class FLAMAFeatureModel:
 
     def _language_level(self) -> LanguageLevel:
         if self._model_language_level is None:
-            self._model_language_level = calculate_language_level(self.fm_model)
+            self._model_language_level = self.fm_model.language_level()
         return self._model_language_level
 
     def _partial_allowed(self, per_call: Optional[bool]) -> bool:
@@ -384,17 +375,9 @@ class FLAMAFeatureModel:
 
         The backend models this facade has already built count as free for the planner.
         """
-        edges = [(t.get_source_extension(), t.get_destination_extension())
-                 for t in self.discover_metamodel.get_transformations_m2m()]
-        model_hash = self.fm_model.canonical_hash()
-        return plan_backend(
-            operation_name,
-            source_extension=self.fm_model.get_extension(),
+        return self.discover_metamodel.plan_operation(
+            operation_name, self.fm_model,
             model_level=self._language_level(),
-            n_features=len(self.fm_model.get_features()),
-            plugins=self.discover_metamodel.plugins,
-            m2m_edges=edges,
-            artifact_available=lambda ext: artifact_cache.available_for(model_hash, ext),
             available_models=set(self._backend_models),
             inputs=inputs,
         )
