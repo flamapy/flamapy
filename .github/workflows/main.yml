@@ -16,6 +16,7 @@ env:
   SDD_METAMODEL_REF: ${{ (contains(fromJSON('["main", "master"]'), github.base_ref || github.ref_name) || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'dev'))) && 'main' || 'develop' }}
   DNNF_METAMODEL_REF: ${{ (contains(fromJSON('["main", "master"]'), github.base_ref || github.ref_name) || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'dev'))) && 'main' || 'develop' }}
   SHARPSAT_METAMODEL_REF: ${{ (contains(fromJSON('["main", "master"]'), github.base_ref || github.ref_name) || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'dev'))) && 'main' || 'develop' }}
+  CUDD_NATIVE_REF: ${{ (contains(fromJSON('["main", "master"]'), github.base_ref || github.ref_name) || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'dev'))) && 'main' || 'develop' }}
 
 jobs:
   ruff:
@@ -96,6 +97,34 @@ jobs:
           FLAMAPY_RANDOM_SEED: ${{ github.run_number }}
         run: |
           pytest
+
+  # The BDD plugin builds with flamapy-cudd when it is installed (`flamapy-bdd[fast]`).
+  pytest-native-bdd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install setuptools pytest
+          pip install "git+https://github.com/flamapy/flamapy_fw@${FLAMAPY_FW_REF}"
+          pip install "git+https://github.com/flamapy/fm_metamodel@${FM_METAMODEL_REF}"
+          pip install "git+https://github.com/flamapy/pysat_metamodel@${PYSAT_METAMODEL_REF}"
+          pip install "git+https://github.com/flamapy/bdd_metamodel@${BDD_METAMODEL_REF}"
+          pip install "git+https://github.com/flamapy/z3_metamodel@${Z3_METAMODEL_REF}"
+          pip install "git+https://github.com/flamapy/cudd_native@${CUDD_NATIVE_REF}"
+          pip install .
+      - name: Running tests
+        env:
+          FLAMAPY_RANDOM_MODELS: 200
+          FLAMAPY_RANDOM_SEED: ${{ github.run_number }}
+        run: |
+          python -c "import flamapy_cudd"
+          python -m pytest
 
   # The time limits run the operations in another process, and Windows starts it in another way
   # than Linux and macOS (it cannot fork).

@@ -49,8 +49,7 @@ include = ["flamapy.*"]
 # Ship the PEP 561 marker + the generated facade type stub so type checkers and IDEs
 # can see the descriptor-generated FLAMAFeatureModel methods.
 [tool.setuptools.package-data]
-"flamapy" = ["py.typed"]
-"flamapy.interfaces.python" = ["flamapy_feature_model.pyi"]
+"flamapy.interfaces.python" = ["py.typed", "flamapy_feature_model.pyi"]
 # The skeleton that generate_plugin copies.
 "flamapy.commands" = ["skel_metamodel/**/*.tmpl"]
 
