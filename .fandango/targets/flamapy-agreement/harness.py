@@ -4,10 +4,15 @@ same answers, else say which ones differ and exit 1."""
 import logging
 import sys
 import warnings
+from pathlib import Path
 
 warnings.simplefilter("ignore")  # pysat's SyntaxWarnings are not about the file
 logging.disable(logging.CRITICAL)  # what is wrong is said once, below
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # for expected.py
+
+from expected import only_misses_imports  # noqa: E402
+from flamapy.core.exceptions import MalformedModelError  # noqa: E402
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel  # noqa: E402
 
 BACKENDS = ("sat", "bdd", "z3")
@@ -33,6 +38,8 @@ def disagreement(path: str) -> str | None:
 # In a function, so that the model is freed before Python ends: dd complains otherwise.
 try:
     problem = disagreement(sys.argv[1])
+except MalformedModelError as exc:
+    problem = None if only_misses_imports(sys.argv[1]) else f"MalformedModelError: {exc}"
 except RecursionError:
     problem = "RecursionError: nesting too deep"
 except Exception as exc:  # whatever flamapy raises is a rejection
