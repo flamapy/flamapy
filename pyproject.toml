@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=62.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -51,6 +51,8 @@ include = ["flamapy.*"]
 [tool.setuptools.package-data]
 "flamapy" = ["py.typed"]
 "flamapy.interfaces.python" = ["flamapy_feature_model.pyi"]
+# The skeleton that generate_plugin copies.
+"flamapy.commands" = ["skel_metamodel/**/*.tmpl"]
 
 [tool.ruff]
 line-length = 100  # Matches max-line-length from pycodestyle
@@ -78,7 +80,6 @@ max-complexity = 10  # Equivalent to enabling mccabe in Prospector
 "env/*" = ["ALL"]
 "flamapy_fm.egg-info/*" = ["ALL"]
 "__pycache__/*" = ["ALL"]
-"skel_metamodel/*" = ["ALL"]
 "flamapy/__init__.py" = ["ALL"]
 "*.pyi" = ["E501"]  # generated type stub: long one-line signatures are fine
 

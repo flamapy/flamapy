@@ -6,12 +6,15 @@ import textwrap
 from functools import wraps
 import inspect
 from pathlib import Path
-from shutil import copytree
 from typing import Any, List, Tuple, Optional, Union, get_args, get_origin
 from types import FunctionType
 
 from flamapy.core.exceptions import FlamaException, OperationTimeout
 from flamapy.interfaces.python.flamapy_feature_model import LIMIT_PARAMETERS, FLAMAFeatureModel
+
+# The files of generate_plugin. The suffix keeps the tools from taking them for modules.
+PLUGIN_TEMPLATE = Path(__file__).parent / "skel_metamodel"
+TEMPLATE_SUFFIX = ".tmpl"
 
 # List to store registered commands and their arguments
 MANUAL_COMMANDS: List[Tuple[str, str, FunctionType, Tuple[Any, ...]]] = []
@@ -118,54 +121,31 @@ def cache_command(args):  # type: ignore
 
 @command(
     "generate_plugin",
-    "Generates a new plugin skeleton to implement your custom operations. "
-    "Run it from the path of the flamapy src directory.",
+    "Generates a new plugin skeleton to implement your custom operations.",
     ("name", str, "The plugin's name"),
     ("extension", str, "The extension to be registered with the flamapy ecosystem"),
-    ("path", str, "The path to generate it"),
+    ("path", str, "The empty folder to generate it in"),
 )
 def generate_plugin(args):  # type: ignore
     name = args.name
-    ext = args.extension
-    dst = args.path
-    src = "skel_metamodel/"
+    dst = Path(args.path)
 
-    # Check DST exist
-    if not os.path.isdir(dst):
-        print(f"Folder {dst} not exist")
-        sys.exit()
-
-    # Check DST is empty
-    if len(os.listdir(dst)) != 0:
-        print(f"Folder {dst} is not empty")
-        sys.exit()
-
-    # Check DST has permissions to WRITE
+    if not dst.is_dir():
+        sys.exit(f"Folder {dst} does not exist")
+    if any(dst.iterdir()):
+        sys.exit(f"Folder {dst} is not empty")
     if not os.access(dst, os.W_OK):
-        print(f"Folder {dst} has not write permissions")
-        sys.exit()
+        sys.exit(f"Folder {dst} has no write permissions")
 
-    # Generating structure
     print("Generating structure ...")
-
-    copy_files = copytree(src, dst, dirs_exist_ok=True)
-
-    for copy_file in Path(copy_files).glob("**/*"):
-        if copy_file.is_dir():
-            continue
-        with open(copy_file, "r", encoding="utf-8") as file:
-            lines = file.readlines()
-        with open(copy_file, "w", encoding="utf-8") as filewrite:
-            for line in lines:
-                out_line = (line.replace("__NAME_LOWER__", name)
-                            .replace("__NAME__", name.capitalize())
-                            .replace("__EXT__", ext))
-                filewrite.write(out_line)
-
-    os.rename(
-        os.path.join(dst, "flamapy/metamodels/__NAME__"),
-        os.path.join(dst, f"flamapy/metamodels/{name}"),
-    )
+    for template in sorted(PLUGIN_TEMPLATE.rglob(f"*{TEMPLATE_SUFFIX}")):
+        relative = str(template.relative_to(PLUGIN_TEMPLATE)).removesuffix(TEMPLATE_SUFFIX)
+        path = dst / relative.replace("__NAME__", name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(template.read_text(encoding="utf-8")
+                        .replace("__NAME_LOWER__", name)
+                        .replace("__NAME__", name.capitalize())
+                        .replace("__EXT__", args.extension), encoding="utf-8")
     print("Plugin generated!")
 
 

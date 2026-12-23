@@ -1,0 +1,20 @@
+from typing import Any
+
+from flamapy.core.operations import Configurations
+
+from flamapy.metamodels.__NAME_LOWER__.models.models import __NAME__Model
+
+
+class __NAME__Configurations(Configurations):
+    def __init__(self) -> None:
+        self.result: list[Any] = []
+
+    def execute(self, model: __NAME__Model) -> "__NAME__Configurations":
+        # TODO: insert your code here
+        return self
+
+    def get_configurations(self) -> list[Any]:
+        return self.result
+
+    def get_result(self) -> list[Any]:
+        return self.result

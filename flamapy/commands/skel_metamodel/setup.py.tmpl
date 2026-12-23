@@ -22,14 +22,13 @@ setuptools.setup(
     ],
     python_requires=">=3.11",
     install_requires=[
+        "flamapy-fw",
         # Add your requires here
     ],
     entry_points={
-        # Registers the plugin with flamapy's discovery (the namespace-scan
-        # fallback is deprecated and will be removed in flamapy 3.0).
+        # Registers the plugin: flamapy finds it by this entry point.
         "flamapy.plugins": [
             "__EXT__ = flamapy.metamodels.__NAME_LOWER__",
         ],
     },
-    dependency_links=["https://github.com/flamapy/core/tarball/master#egg=package-1.0"],
 )
