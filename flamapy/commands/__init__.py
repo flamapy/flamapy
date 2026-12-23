@@ -247,7 +247,9 @@ def _execute_dynamic(args: argparse.Namespace) -> None:
             and command_args.get("backend") == "sat"):
         # Explicitly-chosen streaming backend: print each configuration as the
         # solver produces it (the default bdd output is unchanged).
-        for configuration in cls_instance.iter_configurations(backend="sat"):
+        for configuration in cls_instance.iter_configurations(
+                backend="sat",
+                partial_configuration_path=command_args.get("partial_configuration_path")):
             print(configuration)
         result = None
     else:

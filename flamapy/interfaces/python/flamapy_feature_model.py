@@ -40,6 +40,7 @@ from flamapy.core.operations import (
     OperationResult,
     StreamingOperation,
 )
+from flamapy.core.operations.descriptor import PARTIAL_CONFIGURATION
 from flamapy.core.planner import Plan
 from flamapy.metamodels.configuration_metamodel.models import Configuration
 from flamapy.metamodels.fm_metamodel.models import (
@@ -323,6 +324,15 @@ class FLAMAFeatureModel:
             return Configuration(configuration)
         return self.discover_metamodel.use_transformation_t2m(configuration, "configuration")
 
+    def _with_all_decisions(self, configuration: Configuration) -> Configuration:
+        """A full configuration, with False for the features of the model that it leaves out.
+        Any other one, as it is."""
+        if not configuration.is_full:
+            return configuration
+        elements = dict.fromkeys(
+            (feature.name for feature in self.fm_model.get_features()), False)
+        return Configuration({**elements, **configuration.elements})
+
     def _route(self, descriptor: OperationDescriptor, backend_arg: Optional[str],
                allow_partial_model: Optional[bool] = None) -> _Route:
         """Decide which backend a call runs on, without building anything.
@@ -531,7 +541,14 @@ class FLAMAFeatureModel:
                     continue
                 if input_spec.kind == 'configuration':
                     value = self._as_configuration(value)
+                if input_spec.name == PARTIAL_CONFIGURATION.name:
+                    value = self._with_all_decisions(value)
                 if input_spec.setter is not None:
+                    if not hasattr(operation, input_spec.setter):
+                        raise NoCompatibleBackendError(
+                            f"'{descriptor.name}' with the '{route.name}' backend does not take "
+                            f"the input '{input_spec.name}'. Leave the backend unset to let the "
+                            "query planner choose one that does.")
                     getattr(operation, input_spec.setter)(value)
         return operation, model, route
 
@@ -717,15 +734,22 @@ class FLAMAFeatureModel:
 
         return default_engine().submit_call(task, result_adapter=descriptor.result_adapter)
 
-    def iter_configurations(self, backend: Optional[str] = None) -> Iterator[Configuration]:
+    def iter_configurations(
+        self, backend: Optional[str] = None, *,
+        partial_configuration_path: Union[str, Dict[str, Any], Configuration, None] = None,
+    ) -> Iterator[Configuration]:
         """Iterate the valid configurations, yielding each as the solver produces it.
 
         Unlike :meth:`configurations` (routed by the planner, which keeps it on bdd), the
         backend defaults to ``sat`` — the streaming-capable implementation. Non-streaming
         backends fall back to full enumeration first. Errors are raised.
+
+        ``partial_configuration_path`` is that of :meth:`configurations`.
         """
         descriptor = type(self).configurations._facade_descriptor  # type: ignore[attr-defined]
-        operation, model, _ = self._prepare_operation(descriptor, backend or 'sat', {})
+        inputs = {PARTIAL_CONFIGURATION.name: partial_configuration_path}
+        _check_inputs(descriptor, inputs)
+        operation, model, _ = self._prepare_operation(descriptor, backend or 'sat', inputs)
         if isinstance(operation, StreamingOperation):
             return operation.iter_execute(model)
         with _using_backend(model.get_extension()):
@@ -787,15 +811,19 @@ def _make_operation_method(descriptor: OperationDescriptor) -> Any:
     producer = descriptor.kind == 'producer'
     parameters = [] if producer else [
         inspect.Parameter('self', inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    keyword_only = []
     for input_spec in descriptor.inputs:
         default = inspect.Parameter.empty if input_spec.required else input_spec.default
-        parameters.append(inspect.Parameter(
-            input_spec.name, inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        (keyword_only if input_spec.keyword_only else parameters).append(inspect.Parameter(
+            input_spec.name, inspect.Parameter.KEYWORD_ONLY if input_spec.keyword_only
+            else inspect.Parameter.POSITIONAL_OR_KEYWORD,
             default=default, annotation=input_spec.type))
     if descriptor.selectable_backend:
         parameters.append(inspect.Parameter(
             'backend', inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None,
             annotation=Optional[str]))
+    parameters.extend(keyword_only)
+    if descriptor.selectable_backend:
         # Only meaningful with a named backend: let it ignore what it does not support.
         parameters.append(inspect.Parameter(
             'allow_partial_model', inspect.Parameter.KEYWORD_ONLY, default=None,

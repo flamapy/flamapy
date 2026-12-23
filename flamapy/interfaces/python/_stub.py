@@ -50,7 +50,8 @@ class FLAMAFeatureModel:
     def _plan_operation(self, operation_name: str,
                         inputs: Optional[Dict[str, Any]] = ...) -> Plan: ...
     def run_async(self, operation: str, **kwargs: Any) -> Any: ...
-    def iter_configurations(self, backend: Optional[str] = ...) -> Any: ...
+    def iter_configurations(self, backend: Optional[str] = ..., *,
+                            partial_configuration_path: Any = ...) -> Any: ...
 '''
 
 
@@ -63,19 +64,17 @@ def _input_annotation(input_spec: Input) -> str:
 
 def _method_signature(descriptor: OperationDescriptor) -> str:
     params = [] if descriptor.kind == 'producer' else ['self']
+    keyword_only: list[str] = []
     for input_spec in descriptor.inputs:
         annotation = _input_annotation(input_spec)
-        if input_spec.required:
-            params.append(f'{input_spec.name}: {annotation}')
-        else:
-            params.append(f'{input_spec.name}: {annotation} = ...')
+        (keyword_only if input_spec.keyword_only else params).append(
+            f'{input_spec.name}: {annotation}' + ('' if input_spec.required else ' = ...'))
     if descriptor.selectable_backend:
         params.append('backend: Optional[str] = ...')
-        params.append('*')
-        params.append('allow_partial_model: Optional[bool] = ...')
+        keyword_only.append('allow_partial_model: Optional[bool] = ...')
+    if keyword_only or descriptor.kind == 'operation':
+        params.extend(['*', *keyword_only])
     if descriptor.kind == 'operation':
-        if not descriptor.selectable_backend:
-            params.append('*')
         params.append('timeout: Optional[float] = ...')
         params.append('memory_limit_mb: Optional[float] = ...')
     return ', '.join(params)

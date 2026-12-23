@@ -29,9 +29,9 @@ EXPECTED = {
     'satisfiable': ('sat', ()),
     'satisfiable_configuration': ('sat', ('configuration_path', 'full_configuration')),
     'attribute_optimization': ('sat', ('objectives',)),
-    'configurations_number': ('bdd', ()),
-    'configurations': ('bdd', ()),
-    'sampling': ('bdd', ('size', 'with_replacement')),
+    'configurations_number': ('bdd', ('partial_configuration_path',)),
+    'configurations': ('bdd', ('partial_configuration_path',)),
+    'sampling': ('bdd', ('size', 'with_replacement', 'partial_configuration_path')),
     # bespoke sat operations
     'filter': ('sat', ('configuration_path',)),
     'commonality': ('sat', ('configuration_path',)),
@@ -114,11 +114,15 @@ def test_selectable_flag_matches():
 
 def test_generated_method_signatures_match_descriptors():
     # The descriptor-generated facade methods must expose exactly
-    # (self, *inputs[, backend], *[, allow_partial_model], timeout, memory_limit_mb).
+    # (self, *inputs[, backend], *[, keyword-only inputs][, allow_partial_model], timeout,
+    # memory_limit_mb).
     for name, (_, input_names) in EXPECTED.items():
         signature = inspect.signature(getattr(FLAMAFeatureModel, name))
         params = [p for p in signature.parameters if p != 'self']
-        keyword_only = ['allow_partial_model'] if name in SELECTABLE else []
+        descriptor = getattr(FLAMAFeatureModel, name)._facade_descriptor
+        keyword_only = [i.name for i in descriptor.inputs if i.keyword_only]
+        input_names = [i for i in input_names if i not in keyword_only]
+        keyword_only += ['allow_partial_model'] if name in SELECTABLE else []
         if getattr(FLAMAFeatureModel, name)._facade_kind == 'operation':
             keyword_only += LIMIT_PARAMETERS
         expected = [*input_names, *(['backend'] if name in SELECTABLE else []), *keyword_only]
