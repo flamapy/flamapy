@@ -20,8 +20,8 @@ except ImportError:
     _SHARPSAT_AVAILABLE = False
 
 # The exact counters: which one is cheapest on a small model depends on the installed plugins
-# (flamapy-sdd is optional) and on the BDD engine.
-COUNTERS = {'bdd', 'sdd', 'pysat'}
+# (flamapy-sdd and flamapy-dnnf are optional) and on the BDD engine.
+COUNTERS = {'bdd', 'sdd', 'dnnf', 'pysat'}
 
 requires_sharpsat = pytest.mark.skipif(
     not _SHARPSAT_AVAILABLE, reason="flamapy-sharpsat is not installed"

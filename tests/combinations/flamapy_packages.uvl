@@ -1,0 +1,25 @@
+// The combinations of flamapy packages that can be installed. The features are the names of the
+// packages on PyPI, except d4: the external program that flamapy-dnnf runs, which pip does not install.
+// run_combinations.py installs and tests each configuration.
+features
+	Installation {abstract}
+		mandatory
+			"flamapy-fw"
+				optional
+					"flamapy-fm"
+						optional
+							"flamapy-sat"
+							"flamapy-bdd"
+								optional
+									"flamapy-cudd"
+							"flamapy-z3"
+							"flamapy-sdd"
+							"flamapy-sharpsat"
+							"flamapy-dnnf"
+								optional
+									d4
+							flamapy
+								optional
+									"flamapy-rest"
+constraints
+	flamapy => "flamapy-sat" & "flamapy-bdd" & "flamapy-z3"

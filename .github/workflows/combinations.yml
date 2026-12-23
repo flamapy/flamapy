@@ -1,0 +1,85 @@
+# Installs and tests every combination of the flamapy packages. The combinations are the
+# configurations of tests/combinations/flamapy_packages.uvl, so a new package goes in that model.
+name: Package combinations
+
+on:
+  push:
+    branches: [develop]
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays, 04:17 UTC, for the changes in the other repositories; a schedule only fires from the default branch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: combinations-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The schedule fires from the default branch, but what is being worked on is develop.
+  REF: ${{ github.event_name == 'schedule' && 'develop' || github.ref_name }}
+
+jobs:
+  combinations:
+    name: combinations (${{ matrix.part }}/8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+          path: flamapy
+      - name: Get the other packages from develop
+        run: |
+          for repository in flamapy_fw fm_metamodel pysat_metamodel bdd_metamodel z3_metamodel sdd_metamodel sharpsat_metamodel dnnf_metamodel flamapy_rest; do
+            git clone -q --depth 1 --branch develop "https://github.com/flamapy/${repository}"
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install d4
+        run: |
+          curl -fsSL --retry 3 -o d4.zip https://github.com/practical-kc/d4v2/releases/download/2.3.2/d4-x86_64-linux.zip
+          echo "a70fddf2bd369bbee169851912f44469e64072223b64c5f7c1a65ed4679f4df2 *d4.zip" | sha256sum -c
+          unzip -q -d d4 d4.zip
+      - name: Install flamapy, which computes the combinations
+        run: |
+          pip install uv
+          pip install ./flamapy_fw ./fm_metamodel ./pysat_metamodel ./bdd_metamodel ./z3_metamodel ./flamapy
+      - name: Install and test each combination
+        run: |
+          python flamapy/tests/combinations/run_combinations.py --sources . --d4 d4/bin/d4 \
+            --jobs 4 --shard ${{ matrix.part }}/8 --results results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.part }}
+          path: results
+
+  compare:
+    name: compare the answers
+    needs: combinations
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+      - name: Every combination was tested, and they all give the same answers
+        run: |
+          for repository in flamapy_fw fm_metamodel pysat_metamodel bdd_metamodel z3_metamodel; do
+            pip install "git+https://github.com/flamapy/${repository}@develop"
+          done
+          pip install .
+          python tests/combinations/run_combinations.py --compare results

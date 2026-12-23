@@ -82,6 +82,9 @@ Organisations requiring a **Contributor License Agreement (CLA)** can contact th
 ## Code quality guidelines
 - Follow existing code style and architecture
 - Provide unit tests when applicable
+- When you add a package, or change which packages one depends on, update
+  `tests/combinations/flamapy_packages.uvl`. `tests/combinations/run_combinations.py` installs and
+  tests every configuration of that model, and the *Package combinations* workflow runs it on `develop`
 - Explain design decisions in PR description
 - Avoid introducing breaking changes without prior discussion
 - Document new functionality
