@@ -1,0 +1,3 @@
+title: flamapy (the backends give the same answers)
+formats: [uvl]
+run: ["{python}", "{dir}/harness.py", "{file}"]
