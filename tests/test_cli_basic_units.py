@@ -93,3 +93,13 @@ def test_cli_no_args_overview_grouped_by_metamodel():
         if line and line not in headers and not line.startswith("Operations marked") \
                 and not line.startswith("Run 'flamapy"):
             assert line.startswith("  "), f"flush-left line in overview: {line!r}"
+
+
+def test_cli_prints_more_digits_than_python_allows_by_default(tmp_path):
+    model = tmp_path / "large.uvl"
+    model.write_text("features\n\tRoot\n\t\toptional\n"
+                     + "".join(f"\t\t\tF{i}\n" for i in range(15000)), encoding="utf-8")
+    result = _test_cli_op("estimated_number_of_configurations", str(model))
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.strip()) == 4516       # 2 ** 15000
+    assert result.stdout.startswith("2817960879")

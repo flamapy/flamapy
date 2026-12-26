@@ -326,6 +326,9 @@ def print_command_overview(dynamic_commands) -> None:  # type: ignore
 
 
 def flamapy_cli() -> None:
+    # Python refuses to write integers of more than 4,300 digits, and large models have more
+    # configurations than that.
+    sys.set_int_max_str_digits(0)
     parser = argparse.ArgumentParser(description="FLAMA Feature Model CLI")
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND", title="commands")
 
